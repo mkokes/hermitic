@@ -15,7 +15,9 @@ import com.martronics.hermitic.core.network.HermesSseClient
 import com.martronics.hermitic.core.security.CredentialVault
 import com.martronics.hermitic.core.security.SecretStore
 import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -139,7 +141,13 @@ class ChatViewModelTest {
     }
 
     @Test
-    fun streamsClarifyAndCompletesWithTranscript() = runBlocking {
+    fun lateClarifySuccessDoesNotRevertCompletedRun() = runBlocking {
+        // The SSE stream completes (run.completed) while the POST /clarify is still in flight,
+        // reproducing the race where a late success must not rewind a terminal run.
+        val streamGate = CountDownLatch(1)
+        val clarifyResponseGate = CountDownLatch(1)
+        val clarifyDispatched = CountDownLatch(1)
+
         server.dispatcher = object : Dispatcher() {
             override fun dispatch(request: RecordedRequest): MockResponse {
                 val path = request.path.orEmpty()
@@ -147,30 +155,20 @@ class ChatViewModelTest {
                     path.contains("/messages") ->
                         MockResponse().setResponseCode(200).setBody("""{"messages":[]}""")
                     path == "/v1/runs" ->
-                        MockResponse().setResponseCode(202).setBody("""{"run_id":"run-1","status":"started"}""")
-                    path == "/v1/runs/run-1/events" ->
-                        MockResponse()
-                            .setResponseCode(200)
-                            .addHeader("Content-Type", "text/event-stream")
-                            .setBody(
-                                """
-                                event: tool.started
-                                data: {"tool":"clarify","preview":"Asking user"}
-
-                                event: clarify.request
-                                data: {"request_id":"cl-1","execution_generation":2,"question":"Which env?","choices":["Staging","Prod"]}
-
-                                """.trimIndent() + "\n\n",
-                            )
-                            .setSocketPolicy(SocketPolicy.KEEP_OPEN)
-                    path == "/v1/runs/run-1/clarify" ->
-                        MockResponse().setResponseCode(200).setBody("""{"run_id":"run-1","status":"running"}""")
+                        MockResponse().setResponseCode(202)
+                            .setBody("""{"run_id":"run-1","status":"started"}""")
+                    path == "/v1/runs/run-1/clarify" -> {
+                        clarifyDispatched.countDown()
+                        // Hold the HTTP response open until the stream has already finished.
+                        clarifyResponseGate.await(10, TimeUnit.SECONDS)
+                        MockResponse().setResponseCode(200)
+                            .setBody("""{"run_id":"run-1","status":"running"}""")
+                    }
                     else -> MockResponse().setResponseCode(404)
                 }
             }
         }
 
-        val streamGate = CountDownLatch(1)
         val gatedSse = Interceptor { chain ->
             val request = chain.request()
             if (request.url.encodedPath?.endsWith("/events") != true) return@Interceptor chain.proceed(request)
@@ -190,7 +188,7 @@ class ChatViewModelTest {
                             data: {"request_id":"cl-1","execution_generation":2,"question":"Which env?","choices":["Staging","Prod"]}
 
                         """.trimIndent() + "\n",
-                        postEvents = "",
+                        postEvents = "event: run.completed\ndata: {\"output\":\"Final answer\"}\n\n",
                         gate = streamGate,
                     ),
                 )
@@ -223,18 +221,26 @@ class ChatViewModelTest {
         vm.onDraftChanged("Deploy release")
         vm.sendMessage()
 
-        val waiting = withTimeout(5_000) {
+        withTimeout(5_000) {
             vm.uiState.first { it.activeRun.phase == RunPhase.WAITING_CLARIFY }
         }
-        assertNotNull(waiting.activeRun.pendingClarify)
-        assertEquals(listOf("Staging", "Prod"), waiting.activeRun.pendingClarify?.choices)
 
         vm.submitClarify("Staging")
-        val resumed = withTimeout(5_000) {
-            vm.uiState.first { it.activeRun.pendingClarify == null && it.activeRun.phase == RunPhase.STREAMING }
+        assertTrue("clarify POST should be in flight", clarifyDispatched.await(5, TimeUnit.SECONDS))
+
+        // The run finishes on the stream while the HTTP response is still pending.
+        streamGate.countDown()
+        val completed = withTimeout(10_000) {
+            vm.uiState.first { it.activeRun.phase == RunPhase.COMPLETED }
         }
-        assertNull(resumed.activeRun.pendingClarify)
-        assertTrue(resumed.activeRun.tools.isNotEmpty())
+        assertNull(completed.activeRun.pendingClarify)
+
+        // Release the late success: a regression would flip the finished run back to STREAMING.
+        clarifyResponseGate.countDown()
+        delay(1_500)
+        val finalState = vm.uiState.first()
+        assertEquals(RunPhase.COMPLETED, finalState.activeRun.phase)
+        assertNull(finalState.activeRun.pendingClarify)
         collector.cancel()
     }
 

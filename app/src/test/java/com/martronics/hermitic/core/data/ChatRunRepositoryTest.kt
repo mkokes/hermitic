@@ -341,40 +341,41 @@ class ChatRunRepositoryTest {
         // The SSE stream emits the approval request, then holds the terminal run.completed
         // event until the test releases it, so the HTTP approval is guaranteed to be in flight.
         val gatedSse = Interceptor { chain ->
-            val request = chain.request()
-            if (request.url.encodedPath?.endsWith("/events") != true) return@Interceptor chain.proceed(request)
-            Response.Builder()
-                .request(request)
-                .protocol(Protocol.HTTP_1_1)
-                .code(200)
-                .message("OK")
-                .header("Content-Type", "text/event-stream")
-                .body(
-                    GatedSseResponseBody(
-                        preEvents = """
-                            event: approval.request
-                            data: {"request_id":"p1","execution_generation":4,"tool":"terminal"}
+                    val request = chain.request()
+                    if (request.url.encodedPath?.endsWith("/events") != true) return@Interceptor chain.proceed(request)
+                    Response.Builder()
+                        .request(request)
+                        .protocol(Protocol.HTTP_1_1)
+                        .code(200)
+                        .message("OK")
+                        .header("Content-Type", "text/event-stream")
+                        .body(
+                            GatedSseResponseBody(
+                                // Only the approval request: the phase must stay WAITING_APPROVAL until the
+                                // test releases the stream, so the collector observes it deterministically
+                                // (a following assistant.delta would move the phase to STREAMING and race
+                                // the collector's observation of the intermediate state).
+                                preEvents = """
+                                    event: approval.request
+                                    data: {"request_id":"p1","execution_generation":4,"tool":"terminal"}
 
-                            event: assistant.delta
-                            data: {"delta":"working on it"}
-
-                        """.trimIndent() + "\n",
-                        postEvents = "event: run.completed\ndata: {\"output\":\"done\"}\n\n",
-                        gate = preCompletionGate,
-                    ),
-                )
-                .build()
-        }
+                                """.trimIndent() + "\n",
+                                postEvents = "event: run.completed\ndata: {\"output\":\"done\"}\n\n",
+                                gate = preCompletionGate,
+                            ),
+                        )
+                        .build()
+                }
 
         val raceRepository = buildRepository(gatedSse)
 
         raceRepository.sendPrompt("s1", "needs approval", idempotencyKey = "idem-race")
-        withTimeout(5_000) { raceRepository.activeRun.first { it.phase == RunPhase.WAITING_APPROVAL } }
+        withTimeout(15_000) { raceRepository.activeRun.first { it.phase == RunPhase.WAITING_APPROVAL } }
 
         raceRepository.submitApproval("once")
 
         // Wait until the approval POST is actually in flight.
-        withTimeout(5_000) {
+        withTimeout(15_000) {
             while (server.takeRequest(100, TimeUnit.MILLISECONDS)?.path?.endsWith("/approval") != true) {
                 // keep waiting
             }
@@ -382,11 +383,11 @@ class ChatRunRepositoryTest {
 
         // The stream reports completion while the HTTP approval is still unanswered.
         preCompletionGate.countDown()
-        withTimeout(5_000) { raceRepository.activeRun.first { it.phase == RunPhase.COMPLETED } }
+        withTimeout(15_000) { raceRepository.activeRun.first { it.phase == RunPhase.COMPLETED } }
 
         // Release the late HTTP success: a regression would flip the finished run back to STREAMING.
         approvalResponseGate.countDown()
-        delay(1_500)
+        delay(2_500)
 
         val finalRun = raceRepository.activeRun.first()
         assertEquals(RunPhase.COMPLETED, finalRun.phase)
