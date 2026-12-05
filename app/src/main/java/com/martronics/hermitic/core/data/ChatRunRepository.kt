@@ -389,17 +389,25 @@ class ChatRunRepository @Inject constructor(
 
             is RunStreamEvent.RunCompleted -> {
                 val isBudgetExhausted = event.errorCode == "iteration_budget_exhausted"
+                val current = _activeRun.value
+                // Persist the transcript first so we can tell whether the final assistant message
+                // is already stored. When it is, the live bubble would render it a second time.
+                val transcript = runCatching { sessionRepository.refreshMessages(sessionId) }.getOrNull()
+                val liveText = current.streamedText.ifBlank { event.output.orEmpty() }
+                val (clearedText, clearedInterim, clearedTools) =
+                    dedupePersistedReply(current, liveText, transcript, allowDedupe = !isBudgetExhausted)
                 _activeRun.update {
                     it.copy(
                         phase = if (isBudgetExhausted) RunPhase.INCOMPLETE else RunPhase.COMPLETED,
-                        streamedText = it.streamedText.ifBlank { event.output.orEmpty() },
+                        streamedText = clearedText,
+                        interimText = clearedInterim,
+                        tools = clearedTools,
                         pendingApproval = null,
                         pendingClarify = null,
                         isIncompleteBudgetExhausted = isBudgetExhausted,
                         incompleteReason = if (isBudgetExhausted) "iteration_budget_exhausted" else null,
                     )
                 }
-                runCatching { sessionRepository.refreshMessages(sessionId) }
             }
 
             is RunStreamEvent.RunIncomplete -> {
@@ -417,15 +425,21 @@ class ChatRunRepository @Inject constructor(
             }
 
             is RunStreamEvent.RunCancelled -> {
+                val current = _activeRun.value
+                val transcript = runCatching { sessionRepository.refreshMessages(sessionId) }.getOrNull()
+                val (clearedText, clearedInterim, clearedTools) =
+                    dedupePersistedReply(current, current.streamedText, transcript)
                 _activeRun.update {
                     it.copy(
                         phase = RunPhase.CANCELLED,
+                        streamedText = clearedText,
+                        interimText = clearedInterim,
+                        tools = clearedTools,
                         pendingApproval = null,
                         pendingClarify = null,
                         incompleteReason = null,
                     )
                 }
-                runCatching { sessionRepository.refreshMessages(sessionId) }
             }
 
             is RunStreamEvent.RunFailed -> {
@@ -489,6 +503,25 @@ class ChatRunRepository @Inject constructor(
                 )
             }
         }
+    }
+
+    /**
+     * When the transcript already stores an assistant message identical to the streamed text, drop
+     * the live copy so the reply (and its tool timeline) isn't rendered twice after the run ends.
+     * Budget-exhausted runs deliberately keep their partial output: it is the only copy visible.
+     */
+    private fun dedupePersistedReply(
+        previous: ActiveRunState,
+        liveText: String,
+        transcript: List<MessageEntity>?,
+        allowDedupe: Boolean = true,
+    ): Triple<String, String, List<ToolTimelineItem>> {
+        if (!allowDedupe || liveText.isBlank() || transcript == null) {
+            return Triple(liveText, previous.interimText, previous.tools)
+        }
+        val mirrored = transcript.any { msg -> msg.role == "assistant" && msg.content == liveText }
+        if (!mirrored) return Triple(liveText, previous.interimText, previous.tools)
+        return Triple("", "", emptyList())
     }
 
     private suspend fun reconcileFromPoll(sessionId: String, status: RunStatusResponseDto): Boolean {
@@ -657,12 +690,21 @@ class ChatRunRepository @Inject constructor(
                     choice = wireChoice,
                 )
             }.onSuccess {
-                _activeRun.update {
-                    it.copy(
-                        phase = RunPhase.STREAMING,
-                        pendingApproval = null,
-                        submittingApprovalChoice = null,
-                    )
+                _activeRun.update { current ->
+                    if (current.phase == RunPhase.WAITING_APPROVAL) {
+                        current.copy(
+                            phase = RunPhase.STREAMING,
+                            pendingApproval = null,
+                            submittingApprovalChoice = null,
+                        )
+                    } else {
+                        // Terminal (COMPLETED / INCOMPLETE / CANCELLED / FAILED) or STOPPING:
+                        // a late HTTP success must never resurrect a finished run into STREAMING.
+                        current.copy(
+                            pendingApproval = null,
+                            submittingApprovalChoice = null,
+                        )
+                    }
                 }
             }.onFailure { err ->
                 if (err is HermesApiError.Conflict) {
@@ -708,12 +750,20 @@ class ChatRunRepository @Inject constructor(
                     answer = trimmed,
                 )
             }.onSuccess {
-                _activeRun.update {
-                    it.copy(
-                        phase = RunPhase.STREAMING,
-                        pendingClarify = null,
-                        isSubmittingClarify = false,
-                    )
+                _activeRun.update { current ->
+                    if (current.phase == RunPhase.WAITING_CLARIFY) {
+                        current.copy(
+                            phase = RunPhase.STREAMING,
+                            pendingClarify = null,
+                            isSubmittingClarify = false,
+                        )
+                    } else {
+                        // Never overwrite a terminal phase with STREAMING from a late HTTP success.
+                        current.copy(
+                            pendingClarify = null,
+                            isSubmittingClarify = false,
+                        )
+                    }
                 }
             }.onFailure { err ->
                 if (err is HermesApiError.Conflict) {

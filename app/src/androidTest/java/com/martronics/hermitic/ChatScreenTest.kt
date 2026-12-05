@@ -6,6 +6,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasScrollAction
 import androidx.compose.ui.test.junit4.createComposeRule
+import androidx.compose.ui.test.onAllNodesWithText
 import androidx.compose.ui.test.onNodeWithContentDescription
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
@@ -242,6 +243,11 @@ class ChatScreenTest {
 
         composeRule.onNodeWithText("Turn limit reached · Partial answer preserved").assertIsDisplayed()
         composeRule.onNodeWithText("Partial findings so far.").assertIsDisplayed()
+        assertEquals(
+            1,
+            composeRule.onAllNodesWithText("Partial findings so far.", substring = false)
+                .fetchSemanticsNodes().size,
+        )
         composeRule.onNodeWithText("Continue").performClick()
         assertTrue(continued)
     }
@@ -309,5 +315,136 @@ class ChatScreenTest {
         composeRule.onNodeWithText("New messages").assertIsDisplayed()
         composeRule.onNodeWithText("New messages").performClick()
         composeRule.onNodeWithText("Unsent prompt").assertIsDisplayed()
+    }
+
+    @Test
+    fun doesNotRenderCompletedLiveBubbleTwice() {
+        val assistantText = "Build passed"
+        val messages = listOf(
+            MessageEntity(
+                id = "u-1",
+                sessionId = "s1",
+                sequenceIndex = 0,
+                role = "user",
+                content = "Build it",
+                createdAt = null,
+                toolName = null,
+                toolCallId = null,
+            ),
+            MessageEntity(
+                id = "a-1",
+                sessionId = "s1",
+                sequenceIndex = 1,
+                role = "assistant",
+                content = assistantText,
+                createdAt = null,
+                toolName = null,
+                toolCallId = null,
+            ),
+        )
+
+        composeRule.setContent {
+            HermiticTheme {
+                ChatScreenContent(
+                    state = ChatUiState(
+                        sessionId = "s1",
+                        sessionTitle = "Completed Tool Run",
+                        messages = messages,
+                        activeRun = ActiveRunState(
+                            sessionId = "s1",
+                            runId = "run-9",
+                            phase = RunPhase.COMPLETED,
+                            // Simulates the poll/reconcile path where the live text is retained.
+                            streamedText = assistantText,
+                        ),
+                    ),
+                    onBack = {},
+                    onRefreshTranscript = {},
+                    onDismissErrors = {},
+                    onDraftChanged = {},
+                    onSendMessage = {},
+                    onSteerRun = {},
+                    onStopRun = {},
+                    onContinueRun = {},
+                    onSelectApprovalChoice = {},
+                    onSubmitClarify = {},
+                    onSkipClarify = {},
+                    onRetryFailedMessage = {},
+                    onClearFailedMessage = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText(assistantText, substring = false).assertIsDisplayed()
+        // Regression: LiveRunCard used to render run.streamedText a second time under the
+        // persisted Room message for completed tool-using runs.
+        assertEquals(
+            1,
+            composeRule.onAllNodesWithText(assistantText, substring = false).fetchSemanticsNodes().size,
+        )
+    }
+
+    @Test
+    fun cancelledRunShowsStatusAndPersistedReplyOnce() {
+        val reply = "Partial answer before cancel."
+        val messages = listOf(
+            MessageEntity(
+                id = "u-2",
+                sessionId = "s1",
+                sequenceIndex = 0,
+                role = "user",
+                content = "Do the thing",
+                createdAt = null,
+                toolName = null,
+                toolCallId = null,
+            ),
+            MessageEntity(
+                id = "a-2",
+                sessionId = "s1",
+                sequenceIndex = 1,
+                role = "assistant",
+                content = reply,
+                createdAt = null,
+                toolName = null,
+                toolCallId = null,
+            ),
+        )
+
+        composeRule.setContent {
+            HermiticTheme {
+                ChatScreenContent(
+                    state = ChatUiState(
+                        sessionId = "s1",
+                        sessionTitle = "Cancelled Run",
+                        messages = messages,
+                        activeRun = ActiveRunState(
+                            sessionId = "s1",
+                            runId = "run-10",
+                            phase = RunPhase.CANCELLED,
+                            streamedText = "",
+                        ),
+                    ),
+                    onBack = {},
+                    onRefreshTranscript = {},
+                    onDismissErrors = {},
+                    onDraftChanged = {},
+                    onSendMessage = {},
+                    onSteerRun = {},
+                    onStopRun = {},
+                    onContinueRun = {},
+                    onSelectApprovalChoice = {},
+                    onSubmitClarify = {},
+                    onSkipClarify = {},
+                    onRetryFailedMessage = {},
+                    onClearFailedMessage = {},
+                )
+            }
+        }
+
+        composeRule.onNodeWithText("Cancelled").assertIsDisplayed()
+        assertEquals(
+            1,
+            composeRule.onAllNodesWithText(reply, substring = false).fetchSemanticsNodes().size,
+        )
     }
 }

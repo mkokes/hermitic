@@ -128,12 +128,16 @@ fun ChatScreenContent(
     val listState = rememberLazyListState()
     val coroutineScope = rememberCoroutineScope()
 
-    val showLiveTurn = state.activeRun.isActive ||
-        state.activeRun.tools.isNotEmpty() ||
-        state.activeRun.pendingApproval != null ||
-        state.activeRun.pendingClarify != null ||
-        state.activeRun.phase == RunPhase.INCOMPLETE ||
-        state.activeRun.phase == RunPhase.CANCELLED
+    val activeRun = state.activeRun
+    val hasLiveContent = activeRun.streamedText.isNotBlank() ||
+        activeRun.interimText.isNotBlank() ||
+        activeRun.tools.isNotEmpty() ||
+        activeRun.pendingApproval != null ||
+        activeRun.pendingClarify != null
+
+    val showLiveTurn = activeRun.isActive || hasLiveContent ||
+        activeRun.phase == RunPhase.INCOMPLETE ||
+        activeRun.phase == RunPhase.CANCELLED
 
     val totalItems = state.messages.size + if (showLiveTurn) 1 else 0
 
@@ -604,7 +608,7 @@ private fun LiveRunCard(
             )
         }
 
-        if (run.interimText.isNotBlank() && run.streamedText.isBlank()) {
+        if (run.interimText.isNotBlank() && run.streamedText.isBlank() && run.phase != RunPhase.COMPLETED) {
             Text(
                 text = run.interimText,
                 style = MaterialTheme.typography.bodyMedium,
@@ -616,16 +620,25 @@ private fun LiveRunCard(
             run.isIncompleteBudgetExhausted ||
             (!run.incompleteReason.isNullOrBlank() && run.phase != RunPhase.COMPLETED)
 
+        // Once a run has finished, the refreshed transcript owns the assistant bubble: rendering
+        // run.streamedText here too would duplicate the persisted message (and, for tool-using
+        // runs, the tool timeline) straight below it.
+        val showLiveBubble = run.phase != RunPhase.COMPLETED &&
+            (run.streamedText.isNotBlank() ||
+                run.phase == RunPhase.SUBMITTING ||
+                run.phase == RunPhase.STOPPING)
+        val showStatusTag = run.phase == RunPhase.SUBMITTING ||
+            run.phase == RunPhase.STOPPING ||
+            run.phase == RunPhase.RECONNECTING ||
+            run.phase == RunPhase.CANCELLED
+
         if (isIncomplete) {
             PartialBudgetExhaustedBanner(
                 partialOutput = run.streamedText,
                 reason = run.incompleteReason,
                 onContinue = onContinue,
             )
-        } else if (run.streamedText.isNotBlank() ||
-            run.phase == RunPhase.SUBMITTING ||
-            run.phase == RunPhase.STOPPING
-        ) {
+        } else if (showLiveBubble || showStatusTag) {
             Surface(
                 shape = MaterialTheme.shapes.large,
                 color = MaterialTheme.colorScheme.surface,

@@ -1,6 +1,7 @@
 package com.martronics.hermitic.feature.chat
 
 import androidx.lifecycle.SavedStateHandle
+import com.martronics.hermitic.GatedSseResponseBody
 import com.martronics.hermitic.core.data.ChatRunRepository
 import com.martronics.hermitic.core.data.RunPhase
 import com.martronics.hermitic.core.data.SessionRepository
@@ -13,6 +14,7 @@ import com.martronics.hermitic.core.network.HermesHeadersInterceptor
 import com.martronics.hermitic.core.network.HermesSseClient
 import com.martronics.hermitic.core.security.CredentialVault
 import com.martronics.hermitic.core.security.SecretStore
+import java.util.concurrent.CountDownLatch
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.Flow
@@ -27,7 +29,11 @@ import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
+import okhttp3.Interceptor
 import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Request
+import okhttp3.Response
 import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
@@ -96,6 +102,7 @@ private class VmFakeMessageDao : MessageDao {
 class ChatViewModelTest {
 
     private lateinit var server: MockWebServer
+    private lateinit var vault: CredentialVault
     private lateinit var sessionRepository: SessionRepository
     private lateinit var chatRunRepository: ChatRunRepository
     private val testDispatcher = UnconfinedTestDispatcher()
@@ -109,7 +116,7 @@ class ChatViewModelTest {
             putString("base_url", server.url("/").toString().trimEnd('/'))
             putString("api_server_key", "key-vm")
         }
-        val vault = CredentialVault(store)
+        vault = CredentialVault(store)
         val okHttp = OkHttpClient.Builder()
             .addInterceptor(HermesHeadersInterceptor { vault.currentConfig() })
             .build()
@@ -163,10 +170,53 @@ class ChatViewModelTest {
             }
         }
 
+        val streamGate = CountDownLatch(1)
+        val gatedSse = Interceptor { chain ->
+            val request = chain.request()
+            if (request.url.encodedPath?.endsWith("/events") != true) return@Interceptor chain.proceed(request)
+            Response.Builder()
+                .request(request)
+                .protocol(Protocol.HTTP_1_1)
+                .code(200)
+                .message("OK")
+                .header("Content-Type", "text/event-stream")
+                .body(
+                    GatedSseResponseBody(
+                        preEvents = """
+                            event: tool.started
+                            data: {"tool":"clarify","preview":"Asking user"}
+
+                            event: clarify.request
+                            data: {"request_id":"cl-1","execution_generation":2,"question":"Which env?","choices":["Staging","Prod"]}
+
+                        """.trimIndent() + "\n",
+                        postEvents = "",
+                        gate = streamGate,
+                    ),
+                )
+                .build()
+        }
+        val json = Json { ignoreUnknownKeys = true }
+        val okHttp = OkHttpClient.Builder()
+            .addInterceptor(HermesHeadersInterceptor { vault.currentConfig() })
+            .addInterceptor(gatedSse)
+            .build()
+        val apiClient = HermesApiClient(
+            baseClient = okHttp,
+            credentialVault = vault,
+            mtlsSocketFactory = null,
+            json = json,
+        ).apply { enforceHttps = false }
+        val vmRunRepository = ChatRunRepository(
+            apiClient,
+            HermesSseClient(apiClient, json),
+            SessionRepository(apiClient, VmFakeSessionDao(), VmFakeMessageDao()),
+        )
+
         val vm = ChatViewModel(
             savedStateHandle = SavedStateHandle(mapOf("sessionId" to "s1")),
             sessionRepository = sessionRepository,
-            chatRunRepository = chatRunRepository,
+            chatRunRepository = vmRunRepository,
         )
         val collector = launch(testDispatcher) { vm.uiState.collect() }
 

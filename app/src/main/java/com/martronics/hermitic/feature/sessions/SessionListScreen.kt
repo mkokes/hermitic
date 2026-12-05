@@ -120,7 +120,11 @@ fun SessionListScreenContent(
             )
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = { showCreateDialog = true }) {
+            FloatingActionButton(
+                onClick = { showCreateDialog = true },
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+            ) {
                 Icon(Icons.Default.Add, contentDescription = "New session")
             }
         },
@@ -455,8 +459,9 @@ private fun SessionCard(
                         shape = RoundedCornerShape(4.dp),
                         color = MaterialTheme.colorScheme.surfaceVariant,
                     ) {
+                        val messageCount = session.messageCount
                         Text(
-                            text = "${session.messageCount} msgs",
+                            text = "${messageCount} ${if (messageCount == 1) "msg" else "msgs"}",
                             style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),

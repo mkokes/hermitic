@@ -133,31 +133,38 @@ class CredentialVault @Inject constructor(
         target.putString(KEY_MTLS_ALIAS, mtlsAlias.trim())
 
         _config.value = readConfig(target)
+        _state.value = VaultState.Ready(_config.value)
         return validation
     }
 
     fun setBiometricLockEnabled(enabled: Boolean) {
         val target = store ?: return
         target.putBoolean(KEY_BIOMETRIC_ENABLED, enabled)
-        _config.value = readConfig(target)
+        emitConfig(readConfig(target))
     }
 
     fun setFlagSecureEnabled(enabled: Boolean) {
         val target = store ?: return
         target.putBoolean(KEY_FLAG_SECURE_ENABLED, enabled)
-        _config.value = readConfig(target)
+        emitConfig(readConfig(target))
     }
 
     fun setBiometricGraceSeconds(seconds: Int) {
         val target = store ?: return
         target.putInt(KEY_BIOMETRIC_GRACE_SECONDS, seconds.coerceAtLeast(0))
-        _config.value = readConfig(target)
+        emitConfig(readConfig(target))
     }
 
     fun clearAll() {
         store?.clear()
-        _config.value = ConnectionConfig()
-        _state.value = VaultState.Ready(_config.value)
+        emitConfig(ConnectionConfig())
+    }
+
+    /** Keeps the observable [VaultState] in lock-step with [ConnectionConfig] so UI collectors (and
+     *  `MainActivity`'s FLAG_SECURE effect) re-evaluate when settings change at runtime. */
+    private fun emitConfig(updated: ConnectionConfig) {
+        _config.value = updated
+        _state.value = VaultState.Ready(updated)
     }
 
     private fun readConfig(target: SecretStore): ConnectionConfig = ConnectionConfig(

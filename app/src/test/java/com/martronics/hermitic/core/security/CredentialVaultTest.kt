@@ -119,4 +119,34 @@ class CredentialVaultTest {
         lockManager.onForeground(nowMs = 55_000L)
         assertTrue(lockManager.isLocked.value)
     }
+
+    @Test
+    fun mutatorsEmitUpdatedReadyStateForRuntimeObservers() {
+        val vault = CredentialVault(InMemorySecretStore())
+        assertTrue(vault.state.value is VaultState.Ready)
+
+        vault.setFlagSecureEnabled(false)
+        val afterFlagSecure = vault.state.value as VaultState.Ready
+        assertFalse(afterFlagSecure.config.flagSecureEnabled)
+        assertEquals(false, vault.currentConfig().flagSecureEnabled)
+
+        vault.setBiometricLockEnabled(true)
+        val afterBiometric = vault.state.value as VaultState.Ready
+        assertTrue(afterBiometric.config.biometricLockEnabled)
+
+        vault.saveConnection("https://hermes.martronics.dev", "runtime-token")
+        val afterSave = vault.state.value as VaultState.Ready
+        assertTrue(afterSave.config.isConfigured)
+        assertEquals("runtime-token", afterSave.config.apiServerKey)
+        assertEquals("https://hermes.martronics.dev", afterSave.config.baseUrl)
+
+        vault.setBiometricGraceSeconds(7)
+        val afterGrace = vault.state.value as VaultState.Ready
+        assertEquals(7, afterGrace.config.biometricGraceSeconds)
+
+        vault.clearAll()
+        val afterClear = vault.state.value as VaultState.Ready
+        assertFalse(afterClear.config.isConfigured)
+        assertFalse(afterClear.config.biometricLockEnabled)
+    }
 }
