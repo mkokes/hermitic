@@ -31,6 +31,9 @@ interface SessionDao {
     fun observeByTitle(query: String): Flow<List<SessionEntity>>
 
     @Query("SELECT * FROM sessions WHERE id = :sessionId LIMIT 1")
+    fun observeById(sessionId: String): Flow<SessionEntity?>
+
+    @Query("SELECT * FROM sessions WHERE id = :sessionId LIMIT 1")
     suspend fun getById(sessionId: String): SessionEntity?
 
     @Upsert

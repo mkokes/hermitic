@@ -30,9 +30,13 @@ data class PendingControlDto(
     val tool: String? = null,
     val command: String? = null,
     val summary: String? = null,
+    val description: String? = null,
+    val edit: String? = null,
+    @SerialName("timeout_s") val timeoutSeconds: Double? = null,
     val question: String? = null,
     val prompt: String? = null,
     val choices: List<String> = emptyList(),
+    @SerialName("multi_select") val multiSelect: Boolean = false,
 ) {
     val effectiveRequestId: String
         get() = requestId ?: promptId.orEmpty()

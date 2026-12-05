@@ -23,6 +23,9 @@ import com.martronics.hermitic.core.security.CredentialVault
 import com.martronics.hermitic.core.security.MtlsSocketFactory
 import com.martronics.hermitic.core.security.UrlValidationResult
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -46,6 +49,10 @@ class HermesApiClient @Inject constructor(
     private val json: Json,
 ) {
     internal var enforceHttps: Boolean = true
+
+    private val _capabilities = MutableStateFlow<com.martronics.hermitic.core.network.dto.CapabilitiesResponseDto?>(null)
+    val capabilities: StateFlow<com.martronics.hermitic.core.network.dto.CapabilitiesResponseDto?> =
+        _capabilities.asStateFlow()
 
     internal fun buildClient(config: ConnectionConfig): OkHttpClient {
         val builder = baseClient.newBuilder()
@@ -82,11 +89,16 @@ class HermesApiClient @Inject constructor(
             overrideConfig = overrideConfig,
         )
 
-    suspend fun getCapabilities(overrideConfig: ConnectionConfig? = null): CapabilitiesResponseDto =
-        executeJson(
+    suspend fun getCapabilities(overrideConfig: ConnectionConfig? = null): CapabilitiesResponseDto {
+        val caps = executeJson<CapabilitiesResponseDto>(
             pathSegments = listOf("v1", "capabilities"),
             overrideConfig = overrideConfig,
         )
+        if (overrideConfig == null) {
+            _capabilities.value = caps
+        }
+        return caps
+    }
 
     suspend fun listSessions(
         limit: Int = 30,

@@ -47,6 +47,8 @@ private class ChatFakeSessionDao : SessionDao {
     private val rows = MutableStateFlow<List<SessionEntity>>(emptyList())
     override fun observeAll(): Flow<List<SessionEntity>> = rows
     override fun observeByTitle(query: String): Flow<List<SessionEntity>> = rows
+    override fun observeById(sessionId: String): Flow<SessionEntity?> =
+        rows.map { list -> list.firstOrNull { it.id == sessionId } }
     override suspend fun getById(sessionId: String): SessionEntity? = rows.value.firstOrNull { it.id == sessionId }
     override suspend fun upsert(session: SessionEntity) { upsertAll(listOf(session)) }
     override suspend fun upsertAll(sessions: List<SessionEntity>) {
@@ -68,6 +70,9 @@ private class ChatFakeMessageDao : MessageDao {
         val merged = rows.value.associateBy { it.id }.toMutableMap()
         messages.forEach { merged[it.id] = it }
         rows.value = merged.values.toList()
+    }
+    override suspend fun deleteById(id: String) {
+        rows.value = rows.value.filterNot { it.id == id }
     }
     override suspend fun deleteForSession(sessionId: String) {
         rows.value = rows.value.filterNot { it.sessionId == sessionId }

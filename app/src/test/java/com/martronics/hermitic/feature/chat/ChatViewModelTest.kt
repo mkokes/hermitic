@@ -35,6 +35,7 @@ import okhttp3.mockwebserver.RecordedRequest
 import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
@@ -58,6 +59,8 @@ private class VmFakeSessionDao : SessionDao {
     private val rows = MutableStateFlow<List<SessionEntity>>(emptyList())
     override fun observeAll(): Flow<List<SessionEntity>> = rows
     override fun observeByTitle(query: String): Flow<List<SessionEntity>> = rows
+    override fun observeById(sessionId: String): Flow<SessionEntity?> =
+        rows.map { list -> list.firstOrNull { it.id == sessionId } }
     override suspend fun getById(sessionId: String): SessionEntity? = rows.value.firstOrNull { it.id == sessionId }
     override suspend fun upsert(session: SessionEntity) { upsertAll(listOf(session)) }
     override suspend fun upsertAll(sessions: List<SessionEntity>) {
@@ -79,6 +82,9 @@ private class VmFakeMessageDao : MessageDao {
         val merged = rows.value.associateBy { it.id }.toMutableMap()
         messages.forEach { merged[it.id] = it }
         rows.value = merged.values.toList()
+    }
+    override suspend fun deleteById(id: String) {
+        rows.value = rows.value.filterNot { it.id == id }
     }
     override suspend fun deleteForSession(sessionId: String) {
         rows.value = rows.value.filterNot { it.sessionId == sessionId }
@@ -179,6 +185,89 @@ class ChatViewModelTest {
         }
         assertNull(resumed.activeRun.pendingClarify)
         assertTrue(resumed.activeRun.tools.isNotEmpty())
+        collector.cancel()
+    }
+
+    @Test
+    fun filtersHiddenMessagesAndSupportsSteerAndSkipClarify() = runBlocking {
+        var steerBody: String? = null
+        var clarifyBody: String? = null
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                val path = request.path.orEmpty()
+                return when {
+                    path == "/v1/capabilities" ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """{"platform":"api-server","model":"claude","features":{"run_steer":true,"run_submission":true}}""",
+                        )
+                    path.contains("/messages") ->
+                        MockResponse().setResponseCode(200).setBody(
+                            """
+                            {"object":"list","session_id":"s1","data":[
+                              {"id":1,"role":"assistant","content":"secret","display_kind":"hidden"},
+                              {"id":2,"role":"assistant","content":"visible reply"}
+                            ]}
+                            """.trimIndent(),
+                        )
+                    path == "/v1/runs" ->
+                        MockResponse().setResponseCode(202).setBody("""{"run_id":"run-2","status":"started"}""")
+                    path == "/v1/runs/run-2/events" ->
+                        MockResponse()
+                            .setResponseCode(200)
+                            .addHeader("Content-Type", "text/event-stream")
+                            .setBody(
+                                """
+                                event: clarify.request
+                                data: {"prompt_id":"cl-2","execution_generation":1,"question":"Optional?"}
+
+                                """.trimIndent() + "\n\n",
+                            )
+                            .setSocketPolicy(SocketPolicy.KEEP_OPEN)
+                    path == "/v1/runs/run-2/steer" -> {
+                        steerBody = request.body.readUtf8()
+                        MockResponse().setResponseCode(200).setBody("""{"accepted":true}""")
+                    }
+                    path == "/v1/runs/run-2/clarify" -> {
+                        clarifyBody = request.body.readUtf8()
+                        MockResponse().setResponseCode(200).setBody("""{"run_id":"run-2","status":"resolved"}""")
+                    }
+                    else -> MockResponse().setResponseCode(404)
+                }
+            }
+        }
+
+        val vm = ChatViewModel(
+            savedStateHandle = SavedStateHandle(mapOf("sessionId" to "s1")),
+            sessionRepository = sessionRepository,
+            chatRunRepository = chatRunRepository,
+        )
+        val collector = launch(testDispatcher) { vm.uiState.collect() }
+
+        val loaded = withTimeout(5_000) {
+            vm.uiState.first { it.messages.isNotEmpty() && it.supportsSteer }
+        }
+        assertEquals(1, loaded.messages.size)
+        assertEquals("visible reply", loaded.messages.first().content)
+        assertFalse(loaded.messages.any { it.displayKind == "hidden" })
+
+        vm.onDraftChanged("Initial task")
+        vm.sendMessage()
+        withTimeout(5_000) {
+            vm.uiState.first { it.activeRun.phase == RunPhase.WAITING_CLARIFY }
+        }
+
+        vm.onDraftChanged("Steer direction")
+        vm.steerRun()
+        withTimeout(5_000) {
+            vm.uiState.first { it.activeRun.lastSteeredText == "Steer direction" }
+        }
+        assertTrue(steerBody?.contains("Steer direction") == true)
+
+        vm.skipClarify()
+        withTimeout(5_000) {
+            vm.uiState.first { it.activeRun.pendingClarify == null }
+        }
+        assertTrue(clarifyBody?.contains("\"answer\":\"\"") == true)
         collector.cancel()
     }
 }

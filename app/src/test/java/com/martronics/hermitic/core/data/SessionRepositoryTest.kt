@@ -46,6 +46,9 @@ private class FakeSessionDao : SessionDao {
     override fun observeByTitle(query: String): Flow<List<SessionEntity>> =
         rows.map { list -> list.filter { it.title.contains(query, ignoreCase = true) } }
 
+    override fun observeById(sessionId: String): Flow<SessionEntity?> =
+        rows.map { list -> list.firstOrNull { it.id == sessionId } }
+
     override suspend fun getById(sessionId: String): SessionEntity? =
         rows.value.firstOrNull { it.id == sessionId }
 
@@ -87,6 +90,10 @@ private class FakeMessageDao : MessageDao {
         val merged = rows.value.associateBy { it.id }.toMutableMap()
         messages.forEach { merged[it.id] = it }
         rows.value = merged.values.toList()
+    }
+
+    override suspend fun deleteById(id: String) {
+        rows.value = rows.value.filterNot { it.id == id }
     }
 
     override suspend fun deleteForSession(sessionId: String) {

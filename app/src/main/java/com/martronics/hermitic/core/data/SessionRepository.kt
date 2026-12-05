@@ -33,6 +33,9 @@ class SessionRepository @Inject constructor(
         }
     }
 
+    fun observeSession(sessionId: String): Flow<SessionEntity?> =
+        sessionDao.observeById(sessionId)
+
     fun observeMessages(sessionId: String): Flow<List<MessageEntity>> =
         messageDao.observeForSession(sessionId)
 
@@ -127,6 +130,10 @@ class SessionRepository @Inject constructor(
     suspend fun appendOrUpdateLocalMessage(message: MessageEntity) {
         ensureSessionRow(message.sessionId)
         messageDao.upsert(message)
+    }
+
+    suspend fun deleteLocalMessage(messageId: String) {
+        messageDao.deleteById(messageId)
     }
 
     suspend fun wipeCache() {
