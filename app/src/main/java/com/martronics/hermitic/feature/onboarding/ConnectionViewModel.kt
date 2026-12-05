@@ -20,9 +20,9 @@ data class ConnectionDiagnostic(
     val capabilities: CapabilitiesResponseDto,
 ) {
     val supportsRunApproval: Boolean
-        get() = capabilities.features["run_approval"] == true
+        get() = capabilities.supportsRunApproval
     val supportsRuns: Boolean
-        get() = capabilities.features["run_submission"] == true
+        get() = capabilities.supportsRuns
 }
 
 data class ConnectionUiState(

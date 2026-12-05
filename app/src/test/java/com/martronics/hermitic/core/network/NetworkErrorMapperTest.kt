@@ -45,4 +45,28 @@ class NetworkErrorMapperTest {
         assertTrue(conflict is HermesApiError.Conflict)
         assertEquals("stale_generation", conflict.code)
     }
+
+    @Test
+    fun parsesNestedOpenAIStyleErrorEnvelope() {
+        val nested = NetworkErrorMapper.mapHttpFailure(
+            statusCode = 400,
+            contentType = "application/json",
+            locationHeader = null,
+            body = """
+                {"error":{"message":"Bad model","type":"invalid_request_error","param":"model","code":"invalid_model"}}
+            """.trimIndent(),
+        )
+        assertEquals("invalid_model", nested.code)
+        assertEquals("Bad model", nested.message)
+        assertEquals(400, nested.httpStatus)
+
+        val nestedUnauthorized = NetworkErrorMapper.mapHttpFailure(
+            statusCode = 401,
+            contentType = "application/json",
+            locationHeader = null,
+            body = """{"error":{"message":"Expired token","type":"invalid_request_error","code":"invalid_token"}}""",
+        )
+        assertTrue(nestedUnauthorized is HermesApiError.Unauthorized)
+        assertEquals("Expired token", nestedUnauthorized.message)
+    }
 }

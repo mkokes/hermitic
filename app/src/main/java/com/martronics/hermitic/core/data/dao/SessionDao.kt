@@ -12,7 +12,9 @@ interface SessionDao {
     @Query(
         """
         SELECT * FROM sessions
-        ORDER BY COALESCE(lastActiveAt, updatedAt, createdAt, '') DESC, syncedAtMs DESC
+        ORDER BY CASE WHEN pinned = 1 THEN 0 ELSE 1 END ASC,
+                 COALESCE(lastActiveAtMs, startedAtMs, syncedAtMs) DESC,
+                 syncedAtMs DESC
         """,
     )
     fun observeAll(): Flow<List<SessionEntity>>
@@ -21,7 +23,9 @@ interface SessionDao {
         """
         SELECT * FROM sessions
         WHERE title LIKE '%' || :query || '%'
-        ORDER BY COALESCE(lastActiveAt, updatedAt, createdAt, '') DESC, syncedAtMs DESC
+        ORDER BY CASE WHEN pinned = 1 THEN 0 ELSE 1 END ASC,
+                 COALESCE(lastActiveAtMs, startedAtMs, syncedAtMs) DESC,
+                 syncedAtMs DESC
         """,
     )
     fun observeByTitle(query: String): Flow<List<SessionEntity>>

@@ -23,7 +23,8 @@ object DatabaseModule {
             context,
             HermiticDatabase::class.java,
             "hermitic_cache.db",
-        ).build()
+        ).addMigrations(HermiticDatabase.MIGRATION_1_2)
+        .build()
 
     @Provides
     fun provideSessionDao(db: HermiticDatabase): SessionDao = db.sessionDao()

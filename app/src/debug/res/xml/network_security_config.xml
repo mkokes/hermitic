@@ -1,0 +1,19 @@
+<?xml version="1.0" encoding="utf-8"?>
+<network-security-config>
+    <!--
+        Debug build only (merged over the strict release config in the main source set).
+        Loopback cleartext is allowed so `adb reverse tcp:8642 tcp:8642` + the bundled
+        Hermes API server can be tested from an emulator without a TLS certificate.
+        Non-loopback HTTP remains blocked; release builds use the main config (HTTPS only).
+    -->
+    <domain-config cleartextTrafficPermitted="true">
+        <domain includeSubdomains="false">127.0.0.1</domain>
+        <domain includeSubdomains="false">localhost</domain>
+        <domain includeSubdomains="false">10.0.2.2</domain>
+    </domain-config>
+    <base-config cleartextTrafficPermitted="false">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

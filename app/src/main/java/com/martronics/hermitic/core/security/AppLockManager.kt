@@ -6,9 +6,13 @@ import androidx.biometric.BiometricManager
 import androidx.biometric.BiometricPrompt
 import androidx.core.content.ContextCompat
 import androidx.fragment.app.FragmentActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -16,10 +20,28 @@ import javax.inject.Singleton
 class AppLockManager @Inject constructor(
     private val vault: CredentialVault,
 ) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private val _isLocked = MutableStateFlow(vault.currentConfig().biometricLockEnabled)
     val isLocked: StateFlow<Boolean> = _isLocked.asStateFlow()
 
     private var lastBackgroundedAtMs: Long? = null
+    private var unlockedOnce = false
+
+    init {
+        scope.launch {
+            vault.state.collect { state ->
+                val config = (state as? VaultState.Ready)?.config
+                if (config == null) return@collect
+                if (!config.biometricLockEnabled) {
+                    _isLocked.value = false
+                    unlockedOnce = false
+                    lastBackgroundedAtMs = null
+                } else if (!unlockedOnce) {
+                    _isLocked.value = true
+                }
+            }
+        }
+    }
 
     fun onBackground(nowMs: Long = System.currentTimeMillis()) {
         lastBackgroundedAtMs = nowMs
@@ -46,12 +68,15 @@ class AppLockManager @Inject constructor(
 
     fun unlock() {
         _isLocked.value = false
+        unlockedOnce = true
         lastBackgroundedAtMs = null
     }
 
     fun syncWithPreference() {
-        if (!vault.currentConfig().biometricLockEnabled) {
+        val config = vault.currentConfig()
+        if (!config.biometricLockEnabled) {
             _isLocked.value = false
+            unlockedOnce = false
             lastBackgroundedAtMs = null
         }
     }

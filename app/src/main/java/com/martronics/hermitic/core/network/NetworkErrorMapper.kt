@@ -1,7 +1,9 @@
 package com.martronics.hermitic.core.network
 
-import com.martronics.hermitic.core.network.dto.ApiErrorDto
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.contentOrNull
 import java.io.IOException
 import javax.net.ssl.SSLException
 
@@ -92,6 +94,12 @@ sealed class HermesApiError(
     )
 }
 
+private data class ErrorInfo(
+    val code: String?,
+    val detail: String?,
+    val type: String?,
+)
+
 object NetworkErrorMapper {
 
     fun mapHttpFailure(
@@ -120,14 +128,25 @@ object NetworkErrorMapper {
             return HermesApiError.CloudflareAccessRedirect(statusCode, locationHeader)
         }
 
-        val parsedError = runCatching {
-            if (trimmedBody.startsWith("{")) json.decodeFromString<ApiErrorDto>(trimmedBody) else null
+        val errorInfo = runCatching {
+            if (!trimmedBody.startsWith("{")) return@runCatching null
+            val root = json.parseToJsonElement(trimmedBody) as? JsonObject ?: return@runCatching null
+            val nested = root["error"] as? JsonObject
+            val nestedCode = (nested?.get("code") as? JsonPrimitive)?.contentOrNull
+            val nestedMessage = (nested?.get("message") as? JsonPrimitive)?.contentOrNull
+            val flatCode = (root["code"] as? JsonPrimitive)?.contentOrNull
+            val flatMessage = (root["message"] as? JsonPrimitive)?.contentOrNull
+            val flatDetail = (root["detail"] as? JsonPrimitive)?.contentOrNull
+            val flatError = (root["error"] as? JsonPrimitive)?.contentOrNull
+            ErrorInfo(
+                code = nestedCode ?: flatCode ?: flatError,
+                detail = nestedMessage ?: flatMessage ?: flatDetail ?: flatError,
+                type = (nested?.get("type") as? JsonPrimitive)?.contentOrNull,
+            )
         }.getOrNull()
 
-        val errorCode = parsedError?.code ?: parsedError?.error
-        val detail = parsedError?.detail
-            ?: parsedError?.message
-            ?: parsedError?.error
+        val errorCode = errorInfo?.code
+        val detail = errorInfo?.detail
             ?: trimmedBody.takeIf { it.isNotBlank() && !looksLikeHtml }
             ?: "HTTP $statusCode"
 

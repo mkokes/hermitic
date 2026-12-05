@@ -29,4 +29,8 @@ data class MessageEntity(
     val toolName: String?,
     val toolCallId: String?,
     val runStatus: String? = null,
+    /** Epoch millis from the message `timestamp` (epoch seconds) when provided. */
+    val timestampMs: Long? = null,
+    /** `display_kind` from the live transcript payload (text, tool_calls, reasoning, ...). */
+    val displayKind: String? = null,
 )

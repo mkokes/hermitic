@@ -19,6 +19,8 @@ import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
 import org.junit.Test
@@ -154,6 +156,58 @@ class SessionRepositoryTest {
         val filtered = repository.observeSessions("Cloudflare").first()
         assertEquals(1, filtered.size)
         assertEquals("s2", filtered.first().id)
+    }
+
+    @Test
+    fun refreshSessionsMapsEpochFieldsAndPinned() = runBlocking {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {"object":"list","data":[
+                  {"id":"s1","title":"Pinned","started_at":1700000000.0,"last_active":1700000600.0,"message_count":3,"pinned":true,"preview":"hello","model":"m"},
+                  {"id":"s2","title":"Plain","created_at":"2023-11-14T22:13:20Z","updated_at":"2023-11-14T22:20:00Z"}
+                ],"has_more":false}
+                """.trimIndent(),
+            ),
+        )
+
+        val result = repository.refreshSessions()
+        assertEquals(2, result.fetchedCount)
+        assertFalse(result.hasMore)
+
+        val sessions = repository.observeSessions().first()
+        val pinned = sessions.first { it.id == "s1" }
+        assertTrue(pinned.pinned)
+        assertEquals(1700000000000L, pinned.startedAtMs)
+        assertEquals(1700000600000L, pinned.lastActiveAtMs)
+        assertEquals("hello", pinned.preview)
+        assertEquals("m", pinned.model)
+
+        val plain = sessions.first { it.id == "s2" }
+        assertNotNull(plain.startedAtMs)
+        assertNotNull(plain.lastActiveAtMs)
+    }
+
+    @Test
+    fun refreshMessagesReadsDataEnvelopeNormalizesIntegerIdAndTimestamp() = runBlocking {
+        server.enqueue(
+            MockResponse().setResponseCode(200).setBody(
+                """
+                {"object":"list","session_id":"s1","data":[
+                  {"id":42,"role":"assistant","content":"done","timestamp":1700000000.25,"display_kind":"text"}
+                ],"pagination":{"returned":1}}
+                """.trimIndent(),
+            ),
+        )
+
+        val messages = repository.refreshMessages("s1")
+        assertEquals(1, messages.size)
+        val message = messages.first()
+        assertEquals("42", message.id)
+        assertEquals(1700000000250L, message.timestampMs)
+        assertEquals("text", message.displayKind)
+        assertEquals("2023-11-14T22:13:20.250Z", message.createdAt)
+        assertEquals("done", message.content)
     }
 
     @Test
