@@ -7,8 +7,11 @@ import kotlinx.coroutines.flow.toList
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import okhttp3.OkHttpClient
+import okhttp3.mockwebserver.Dispatcher
 import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
+import okhttp3.mockwebserver.RecordedRequest
+import okhttp3.mockwebserver.SocketPolicy
 import org.junit.After
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -99,5 +102,38 @@ class HermesSseClientTest {
         assertEquals("req-1", approval.requestId)
         assertEquals(2, approval.executionGeneration)
         assertTrue(events[4] is RunStreamEvent.RunCompleted)
+    }
+
+    @Test
+    fun sendsLastEventIdOnReconnect() = runBlocking {
+        var eventRequests = 0
+        server.dispatcher = object : Dispatcher() {
+            override fun dispatch(request: RecordedRequest): MockResponse {
+                if (request.path != "/v1/runs/run-1/events") {
+                    return MockResponse().setResponseCode(404)
+                }
+                eventRequests++
+                return if (eventRequests == 1) {
+                    MockResponse()
+                        .setResponseCode(200)
+                        .addHeader("Content-Type", "text/event-stream")
+                        .setBody(
+                            "id: 1\nevent: assistant.delta\ndata: {\"delta\":\"He\"}\n\n" +
+                                "id: 2\nevent: assistant.delta\ndata: {\"delta\":\"llo\"}\n\n",
+                        )
+                        .setSocketPolicy(SocketPolicy.DISCONNECT_AT_END)
+                } else {
+                    assertEquals("2", request.getHeader("Last-Event-ID"))
+                    MockResponse()
+                        .setResponseCode(200)
+                        .addHeader("Content-Type", "text/event-stream")
+                        .setBody("id: 3\nevent: run.completed\ndata: {\"output\":\"Hello\"}\n\n")
+                }
+            }
+        }
+
+        sseClient.streamRunEvents("run-1").toList()
+        sseClient.streamRunEvents("run-1").toList()
+        assertEquals(2, eventRequests)
     }
 }

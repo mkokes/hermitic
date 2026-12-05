@@ -32,8 +32,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.martronics.hermitic.core.security.ConnectionConfig
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SettingsScreen(
     onBack: () -> Unit,
@@ -42,9 +42,32 @@ fun SettingsScreen(
     viewModel: SettingsViewModel = hiltViewModel(),
 ) {
     val config by viewModel.config.collectAsStateWithLifecycle()
+
+    SettingsScreenContent(
+        config = config,
+        onBack = onBack,
+        onEditConnection = onEditConnection,
+        onBiometricLockChanged = viewModel::setBiometricLockEnabled,
+        onFlagSecureChanged = viewModel::setFlagSecureEnabled,
+        onWipeConfirmed = { viewModel.wipeCredentialsAndCache(onWiped) },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SettingsScreenContent(
+    config: ConnectionConfig,
+    onBack: () -> Unit,
+    onEditConnection: () -> Unit,
+    onBiometricLockChanged: (Boolean) -> Unit,
+    onFlagSecureChanged: (Boolean) -> Unit,
+    onWipeConfirmed: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     var showWipeConfirm by remember { mutableStateOf(false) }
 
     Scaffold(
+        modifier = modifier,
         topBar = {
             TopAppBar(
                 title = { Text("Security & Settings") },
@@ -111,7 +134,7 @@ fun SettingsScreen(
                 }
                 Switch(
                     checked = config.biometricLockEnabled,
-                    onCheckedChange = viewModel::setBiometricLockEnabled,
+                    onCheckedChange = onBiometricLockChanged,
                 )
             }
 
@@ -130,7 +153,7 @@ fun SettingsScreen(
                 }
                 Switch(
                     checked = config.flagSecureEnabled,
-                    onCheckedChange = viewModel::setFlagSecureEnabled,
+                    onCheckedChange = onFlagSecureChanged,
                 )
             }
 
@@ -158,7 +181,7 @@ fun SettingsScreen(
                 TextButton(
                     onClick = {
                         showWipeConfirm = false
-                        viewModel.wipeCredentialsAndCache(onWiped)
+                        onWipeConfirmed()
                     },
                 ) {
                     Text("Wipe", color = MaterialTheme.colorScheme.error)

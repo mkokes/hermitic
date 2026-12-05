@@ -9,6 +9,7 @@ import java.security.Principal
 import java.security.PrivateKey
 import java.security.SecureRandom
 import java.security.cert.X509Certificate
+import java.util.concurrent.ConcurrentHashMap
 import javax.inject.Inject
 import javax.inject.Singleton
 import javax.net.ssl.KeyManager
@@ -27,16 +28,32 @@ data class TlsSocketConfig(
 class MtlsSocketFactory @Inject constructor(
     @ApplicationContext private val context: Context,
 ) {
+    private val cache = ConcurrentHashMap<String, TlsSocketConfig>()
+    private val maxCacheSize = 8
+
     fun build(mtlsAlias: String): TlsSocketConfig {
+        val key = mtlsAlias.trim()
+        if (cache.size >= maxCacheSize) {
+            val iterator = cache.keys().iterator()
+            var removed = 0
+            val limit = maxCacheSize / 2
+            while (iterator.hasNext() && removed < limit) {
+                cache.remove(iterator.next())
+                removed++
+            }
+        }
+        return cache.computeIfAbsent(key) { buildTls(it) }
+    }
+
+    private fun buildTls(alias: String): TlsSocketConfig {
         val trustManager = systemTrustManager()
-        val keyManagers: Array<KeyManager>? = mtlsAlias
-            .trim()
+        val keyManagers: Array<KeyManager>? = alias
             .takeIf { it.isNotEmpty() }
-            ?.let { alias ->
-                val chain = KeyChain.getCertificateChain(context, alias)
-                val privateKey = KeyChain.getPrivateKey(context, alias)
+            ?.let { aliasName ->
+                val chain = KeyChain.getCertificateChain(context, aliasName)
+                val privateKey = KeyChain.getPrivateKey(context, aliasName)
                 if (chain != null && chain.isNotEmpty() && privateKey != null) {
-                    arrayOf(KeyChainAliasKeyManager(alias, chain, privateKey))
+                    arrayOf(KeyChainAliasKeyManager(aliasName, chain, privateKey))
                 } else {
                     null
                 }

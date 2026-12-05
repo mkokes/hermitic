@@ -23,6 +23,7 @@ data class SessionListUiState(
     val isRefreshing: Boolean = false,
     val isLoadingMore: Boolean = false,
     val hasMore: Boolean = false,
+    val isOfflineMode: Boolean = false,
     val errorMessage: String? = null,
 )
 
@@ -40,6 +41,7 @@ class SessionListViewModel @Inject constructor(
         val isRefreshing: Boolean = false,
         val isLoadingMore: Boolean = false,
         val hasMore: Boolean = false,
+        val isOfflineMode: Boolean = false,
         val errorMessage: String? = null,
     )
 
@@ -57,6 +59,7 @@ class SessionListViewModel @Inject constructor(
             isRefreshing = meta.isRefreshing,
             isLoadingMore = meta.isLoadingMore,
             hasMore = meta.hasMore,
+            isOfflineMode = meta.isOfflineMode,
             errorMessage = meta.errorMessage,
         )
     }.stateIn(
@@ -88,12 +91,14 @@ class SessionListViewModel @Inject constructor(
                     it.copy(
                         isRefreshing = false,
                         hasMore = page.hasMore,
+                        isOfflineMode = false,
                     )
                 }
             }.onFailure { err ->
                 metaState.update {
                     it.copy(
                         isRefreshing = false,
+                        isOfflineMode = true,
                         errorMessage = err.message ?: "Failed to refresh sessions.",
                     )
                 }

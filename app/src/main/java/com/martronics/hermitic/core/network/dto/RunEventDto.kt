@@ -33,6 +33,10 @@ sealed interface RunStreamEvent {
         val tool: String?,
         val command: String?,
         val summary: String?,
+        val description: String? = null,
+        val edit: String? = null,
+        val timeoutSeconds: Double? = null,
+        val choices: List<String> = emptyList(),
     ) : RunStreamEvent
 
     data class ClarifyRequested(
@@ -40,11 +44,29 @@ sealed interface RunStreamEvent {
         val executionGeneration: Int,
         val question: String,
         val choices: List<String>,
+        val multiSelect: Boolean = false,
     ) : RunStreamEvent
 
+    /** Server could not replay from the client's Last-Event-ID; re-sync run + transcript. */
+    data class RunReplayTruncated(val runId: String? = null) : RunStreamEvent
+
+    data class ApprovalSettled(val requestId: String, val executionGeneration: Int = 0) : RunStreamEvent
+    data class ClarifySettled(val requestId: String, val executionGeneration: Int = 0) : RunStreamEvent
+
+    data class ReasoningAvailable(val text: String?) : RunStreamEvent
+    data class RunSteered(val text: String?) : RunStreamEvent
+
     data class RunCompleted(val output: String?, val errorCode: String?) : RunStreamEvent
-    data class RunIncomplete(val output: String?, val errorCode: String?) : RunStreamEvent
-    data class RunFailed(val error: String) : RunStreamEvent
+    data class RunIncomplete(
+        val output: String?,
+        val errorCode: String?,
+        val reason: String? = null,
+    ) : RunStreamEvent
+    data class RunFailed(
+        val error: String,
+        val partial: Boolean = false,
+        val reason: String? = null,
+    ) : RunStreamEvent
     data object RunCancelled : RunStreamEvent
     data class RunInterrupted(val error: String?) : RunStreamEvent
     data class StreamDisconnected(val cause: Throwable?) : RunStreamEvent
@@ -114,22 +136,52 @@ object RunEventParser {
                     tool = obj.str("tool"),
                     command = obj.str("command"),
                     summary = obj.str("summary") ?: obj.str("description"),
+                    description = obj.str("description"),
+                    edit = obj.str("edit"),
+                    timeoutSeconds = obj.double("timeout_s"),
+                    choices = stringList(obj["choices"]),
                 )
             }
 
             "clarify.request" -> {
                 val reqId = obj.str("request_id") ?: obj.str("prompt_id") ?: return null
                 val gen = obj.int("execution_generation") ?: 0
-                val choices = (obj["choices"] as? JsonArray)
-                    ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
-                    .orEmpty()
                 RunStreamEvent.ClarifyRequested(
                     requestId = reqId,
                     executionGeneration = gen,
                     question = obj.str("question") ?: obj.str("prompt") ?: "Clarification needed",
-                    choices = choices,
+                    choices = stringList(obj["choices"]),
+                    multiSelect = obj.bool("multi_select") ?: false,
                 )
             }
+
+            "approval.settled" -> {
+                val reqId = obj.str("request_id") ?: obj.str("prompt_id") ?: return null
+                RunStreamEvent.ApprovalSettled(
+                    requestId = reqId,
+                    executionGeneration = obj.int("execution_generation") ?: 0,
+                )
+            }
+
+            "clarify.settled" -> {
+                val reqId = obj.str("request_id") ?: obj.str("prompt_id") ?: return null
+                RunStreamEvent.ClarifySettled(
+                    requestId = reqId,
+                    executionGeneration = obj.int("execution_generation") ?: 0,
+                )
+            }
+
+            "reasoning.available" -> RunStreamEvent.ReasoningAvailable(
+                text = obj.str("text") ?: obj.str("reasoning") ?: obj.str("content"),
+            )
+
+            "run.steered" -> RunStreamEvent.RunSteered(
+                text = obj.str("input") ?: obj.str("text") ?: obj.str("message"),
+            )
+
+            "replay.truncated" -> RunStreamEvent.RunReplayTruncated(
+                runId = obj.str("run_id") ?: obj.str("id"),
+            )
 
             "run.completed", "response.completed" -> RunStreamEvent.RunCompleted(
                 output = obj.str("output"),
@@ -139,11 +191,23 @@ object RunEventParser {
             "run.incomplete", "response.incomplete" -> RunStreamEvent.RunIncomplete(
                 output = obj.str("output"),
                 errorCode = obj.str("error_code") ?: "iteration_budget_exhausted",
+                reason = obj.str("turn_exit_reason"),
             )
 
-            "run.failed", "response.failed" -> RunStreamEvent.RunFailed(
-                error = obj.str("error") ?: obj.str("message") ?: "Run failed",
-            )
+            "run.failed", "response.failed" -> {
+                val error = obj.str("error") ?: obj.str("message") ?: "Run failed"
+                val partial = obj.bool("partial") ?: false
+                val reason = obj.str("turn_exit_reason")
+                if (partial) {
+                    RunStreamEvent.RunIncomplete(
+                        output = obj.str("output"),
+                        errorCode = obj.str("error_code") ?: "run_failed",
+                        reason = reason ?: "partial_failure",
+                    )
+                } else {
+                    RunStreamEvent.RunFailed(error = error, partial = partial, reason = reason)
+                }
+            }
 
             "run.cancelled", "response.cancelled" -> RunStreamEvent.RunCancelled
 
@@ -154,6 +218,18 @@ object RunEventParser {
             else -> null
         }
     }
+
+    /** Last SSE id seen for [runId]; used as `Last-Event-ID` when the stream is re-established. */
+    fun seqOf(rawData: String): String? {
+        val obj = runCatching { Json.parseToJsonElement(rawData.trim()) as? JsonObject }.getOrNull() ?: return null
+        val seq = obj["seq"] as? JsonPrimitive ?: return null
+        return seq.contentOrNull
+    }
+
+    private fun stringList(element: kotlinx.serialization.json.JsonElement?): List<String> =
+        (element as? JsonArray)
+            ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+            .orEmpty()
 
     private fun JsonObject.str(key: String): String? =
         (this[key] as? JsonPrimitive)?.contentOrNull

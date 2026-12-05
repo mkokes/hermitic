@@ -49,6 +49,8 @@ private class InMemorySessionDao : SessionDao {
     override fun observeAll(): Flow<List<SessionEntity>> = rows
     override fun observeByTitle(query: String): Flow<List<SessionEntity>> =
         rows.map { list -> list.filter { it.title.contains(query, ignoreCase = true) } }
+    override fun observeById(sessionId: String): Flow<SessionEntity?> =
+        rows.map { list -> list.firstOrNull { it.id == sessionId } }
     override suspend fun getById(sessionId: String): SessionEntity? = rows.value.firstOrNull { it.id == sessionId }
     override suspend fun upsert(session: SessionEntity) { upsertAll(listOf(session)) }
     override suspend fun upsertAll(sessions: List<SessionEntity>) {
@@ -70,6 +72,7 @@ private class InMemoryMessageDao : MessageDao {
         rows.map { list -> list.filter { it.sessionId == sessionId } }
     override suspend fun upsert(message: MessageEntity) {}
     override suspend fun upsertAll(messages: List<MessageEntity>) {}
+    override suspend fun deleteById(id: String) { rows.value = rows.value.filterNot { it.id == id } }
     override suspend fun deleteForSession(sessionId: String) {}
     override suspend fun deleteAll() { rows.value = emptyList() }
 }

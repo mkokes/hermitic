@@ -7,9 +7,13 @@ import com.martronics.hermitic.core.network.dto.CreateSessionRequestDto
 import com.martronics.hermitic.core.network.dto.HealthResponseDto
 import com.martronics.hermitic.core.network.dto.MessageDto
 import com.martronics.hermitic.core.network.dto.RunApprovalRequestDto
+import com.martronics.hermitic.core.network.dto.RunApprovalResponseDto
 import com.martronics.hermitic.core.network.dto.RunClarifyRequestDto
+import com.martronics.hermitic.core.network.dto.RunClarifyResponseDto
 import com.martronics.hermitic.core.network.dto.RunStatusResponseDto
+import com.martronics.hermitic.core.network.dto.RunSteerResponseDto
 import com.martronics.hermitic.core.network.dto.RunStopResponseDto
+import com.martronics.hermitic.core.network.dto.SteerRequestDto
 import com.martronics.hermitic.core.network.dto.SessionDto
 import com.martronics.hermitic.core.network.dto.SessionListResponseDto
 import com.martronics.hermitic.core.network.dto.SessionMessagesResponseDto
@@ -19,10 +23,14 @@ import com.martronics.hermitic.core.security.CredentialVault
 import com.martronics.hermitic.core.security.MtlsSocketFactory
 import com.martronics.hermitic.core.security.UrlValidationResult
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.decodeFromJsonElement
 import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
@@ -41,6 +49,10 @@ class HermesApiClient @Inject constructor(
     private val json: Json,
 ) {
     internal var enforceHttps: Boolean = true
+
+    private val _capabilities = MutableStateFlow<com.martronics.hermitic.core.network.dto.CapabilitiesResponseDto?>(null)
+    val capabilities: StateFlow<com.martronics.hermitic.core.network.dto.CapabilitiesResponseDto?> =
+        _capabilities.asStateFlow()
 
     internal fun buildClient(config: ConnectionConfig): OkHttpClient {
         val builder = baseClient.newBuilder()
@@ -77,11 +89,16 @@ class HermesApiClient @Inject constructor(
             overrideConfig = overrideConfig,
         )
 
-    suspend fun getCapabilities(overrideConfig: ConnectionConfig? = null): CapabilitiesResponseDto =
-        executeJson(
+    suspend fun getCapabilities(overrideConfig: ConnectionConfig? = null): CapabilitiesResponseDto {
+        val caps = executeJson<CapabilitiesResponseDto>(
             pathSegments = listOf("v1", "capabilities"),
             overrideConfig = overrideConfig,
         )
+        if (overrideConfig == null) {
+            _capabilities.value = caps
+        }
+        return caps
+    }
 
     suspend fun listSessions(
         limit: Int = 30,
@@ -99,25 +116,48 @@ class HermesApiClient @Inject constructor(
         val element = json.parseToJsonElement(rawText)
         return if (element is JsonArray) {
             val sessions = json.decodeFromJsonElement<List<SessionDto>>(element)
-            SessionListResponseDto(sessions = sessions, total = sessions.size, limit = limit, offset = offset)
+            SessionListResponseDto(
+                data = sessions,
+                total = sessions.size,
+                limit = limit,
+                offset = offset,
+            )
         } else {
-            json.decodeFromJsonElement(element)
+            json.decodeFromJsonElement<SessionListResponseDto>(element)
         }
     }
 
     suspend fun createSession(title: String? = null): SessionDto =
-        executeJson(
+        executeSession(
             pathSegments = listOf("api", "sessions"),
-            method = "POST",
             bodyJson = json.encodeToString(CreateSessionRequestDto(title = title?.takeIf { it.isNotBlank() })),
         )
 
     suspend fun updateSession(sessionId: String, title: String? = null, endReason: String? = null): SessionDto =
-        executeJson(
+        executeSession(
             pathSegments = listOf("api", "sessions", sessionId),
             method = "PATCH",
-            bodyJson = json.encodeToString(UpdateSessionRequestDto(title = title, endReason = endReason)),
+            bodyJson = json.encodeToString(
+                UpdateSessionRequestDto(title = title, endReason = endReason),
+            ),
         )
+
+    private suspend fun executeSession(
+        pathSegments: List<String>,
+        bodyJson: String?,
+        method: String = "POST",
+    ): SessionDto {
+        val raw = executeRaw(
+            pathSegments = pathSegments,
+            method = method,
+            bodyJson = bodyJson,
+        )
+        val element = json.parseToJsonElement(raw)
+        val sessionElement = (element as? JsonObject)?.get("session") as? JsonObject
+            ?: element as? JsonObject
+            ?: throw HermesApiError.HttpFailure(200, null, "Unexpected session payload from Hermes API")
+        return json.decodeFromJsonElement<SessionDto>(sessionElement)
+    }
 
     suspend fun deleteSession(sessionId: String) {
         executeRaw(
@@ -138,10 +178,10 @@ class HermesApiClient @Inject constructor(
             ),
         )
         val element = json.parseToJsonElement(rawText)
-        return if (element is JsonArray) {
-            json.decodeFromJsonElement(element)
-        } else {
-            json.decodeFromJsonElement<SessionMessagesResponseDto>(element).messages
+        return when (element) {
+            is JsonArray -> json.decodeFromJsonElement<List<MessageDto>>(element)
+            is JsonObject -> json.decodeFromJsonElement<SessionMessagesResponseDto>(element).items
+            else -> emptyList()
         }
     }
 
@@ -179,7 +219,7 @@ class HermesApiClient @Inject constructor(
         requestId: String,
         executionGeneration: Int,
         choice: String,
-    ): RunStatusResponseDto =
+    ): RunApprovalResponseDto =
         executeJson(
             pathSegments = listOf("v1", "runs", runId, "approval"),
             method = "POST",
@@ -197,7 +237,7 @@ class HermesApiClient @Inject constructor(
         requestId: String,
         executionGeneration: Int,
         answer: String,
-    ): RunStatusResponseDto =
+    ): RunClarifyResponseDto =
         executeJson(
             pathSegments = listOf("v1", "runs", runId, "clarify"),
             method = "POST",
@@ -208,6 +248,14 @@ class HermesApiClient @Inject constructor(
                     answer = answer,
                 ),
             ),
+        )
+
+    /** `POST /v1/runs/{run_id}/steer` — inject guidance into a running agent. */
+    suspend fun steerRun(runId: String, text: String): RunSteerResponseDto =
+        executeJson(
+            pathSegments = listOf("v1", "runs", runId, "steer"),
+            method = "POST",
+            bodyJson = json.encodeToString(SteerRequestDto(input = text.trim())),
         )
 
     private suspend inline fun <reified T> executeJson(

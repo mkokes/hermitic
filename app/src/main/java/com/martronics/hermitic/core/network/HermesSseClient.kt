@@ -12,6 +12,7 @@ import okhttp3.Response
 import okhttp3.sse.EventSource
 import okhttp3.sse.EventSourceListener
 import okhttp3.sse.EventSources
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
 import javax.inject.Inject
 import javax.inject.Singleton
@@ -21,6 +22,9 @@ class HermesSseClient @Inject constructor(
     private val apiClient: HermesApiClient,
     private val json: Json,
 ) {
+    /** Last SSE id (or `seq` payload field) per run, sent back as `Last-Event-ID` on reconnect. */
+    private val lastEventIds = ConcurrentHashMap<String, String>()
+
     fun streamRunEvents(runId: String): Flow<RunStreamEvent> = callbackFlow {
         val config = apiClient.currentConfigOrThrow()
         val url = config.baseUrl.trimEnd('/')
@@ -32,16 +36,20 @@ class HermesSseClient @Inject constructor(
             .addPathSegment("events")
             .build()
 
+        val lastEventId = lastEventIds[runId]
+
         val sseHttpClient = apiClient.buildClient(config).newBuilder()
             .readTimeout(0, TimeUnit.MILLISECONDS)
             .build()
 
-        val request = Request.Builder()
+        val requestBuilder = Request.Builder()
             .url(url)
             .header(HermesHeadersInterceptor.HEADER_ACCEPT, "text/event-stream")
             .header("Cache-Control", "no-cache")
             .get()
-            .build()
+        if (!lastEventId.isNullOrBlank()) {
+            requestBuilder.header("Last-Event-ID", lastEventId)
+        }
 
         var terminalReached = false
         val listener = object : EventSourceListener() {
@@ -51,6 +59,11 @@ class HermesSseClient @Inject constructor(
                 type: String?,
                 data: String,
             ) {
+                if (!id.isNullOrBlank()) {
+                    lastEventIds[runId] = id
+                } else {
+                    RunEventParser.seqOf(data)?.let { lastEventIds[runId] = it }
+                }
                 val parsed = RunEventParser.parse(type, data, json) ?: return
                 trySend(parsed)
                 if (parsed is RunStreamEvent.RunCompleted ||
@@ -96,7 +109,7 @@ class HermesSseClient @Inject constructor(
         }
 
         val factory = EventSources.createFactory(sseHttpClient)
-        val source = factory.newEventSource(request, listener)
+        val source = factory.newEventSource(requestBuilder.build(), listener)
 
         awaitClose {
             source.cancel()

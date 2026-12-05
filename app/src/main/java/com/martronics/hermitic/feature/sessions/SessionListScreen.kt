@@ -1,20 +1,27 @@
 package com.martronics.hermitic.feature.sessions
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.ChatBubbleOutline
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.MoreVert
+import androidx.compose.material.icons.filled.PushPin
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Settings
@@ -31,6 +38,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
@@ -42,13 +50,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.martronics.hermitic.core.data.entity.SessionEntity
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Locale
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun SessionListScreen(
     onOpenSession: (String) -> Unit,
@@ -56,16 +70,47 @@ fun SessionListScreen(
     viewModel: SessionListViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+
+    SessionListScreenContent(
+        state = state,
+        onOpenSession = onOpenSession,
+        onOpenSettings = onOpenSettings,
+        onRefresh = viewModel::refresh,
+        onSearchQueryChanged = viewModel::onSearchQueryChanged,
+        onDismissError = viewModel::dismissError,
+        onLoadMore = viewModel::loadMore,
+        onCreateSession = { title -> viewModel.createSession(title, onOpenSession) },
+        onRenameSession = viewModel::renameSession,
+        onDeleteSession = viewModel::deleteSession,
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun SessionListScreenContent(
+    state: SessionListUiState,
+    onOpenSession: (String) -> Unit,
+    onOpenSettings: () -> Unit,
+    onRefresh: () -> Unit,
+    onSearchQueryChanged: (String) -> Unit,
+    onDismissError: () -> Unit,
+    onLoadMore: () -> Unit,
+    onCreateSession: (String) -> Unit,
+    onRenameSession: (String, String) -> Unit,
+    onDeleteSession: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
     var showCreateDialog by remember { mutableStateOf(false) }
     var renameTarget by remember { mutableStateOf<SessionEntity?>(null) }
     var deleteTarget by remember { mutableStateOf<SessionEntity?>(null) }
 
     Scaffold(
+        modifier = modifier,
         topBar = {
             TopAppBar(
                 title = { Text("Hermes Sessions") },
                 actions = {
-                    IconButton(onClick = viewModel::refresh) {
+                    IconButton(onClick = onRefresh) {
                         Icon(Icons.Default.Refresh, contentDescription = "Refresh sessions")
                     }
                     IconButton(onClick = onOpenSettings) {
@@ -75,7 +120,11 @@ fun SessionListScreen(
             )
         },
         floatingActionButton = {
-            FloatingActionButton(onClick = { showCreateDialog = true }) {
+            FloatingActionButton(
+                onClick = { showCreateDialog = true },
+                containerColor = MaterialTheme.colorScheme.primary,
+                contentColor = MaterialTheme.colorScheme.onPrimary,
+            ) {
                 Icon(Icons.Default.Add, contentDescription = "New session")
             }
         },
@@ -87,12 +136,12 @@ fun SessionListScreen(
         ) {
             OutlinedTextField(
                 value = state.searchQuery,
-                onValueChange = viewModel::onSearchQueryChanged,
+                onValueChange = onSearchQueryChanged,
                 placeholder = { Text("Search cached sessions...") },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null) },
                 trailingIcon = {
                     if (state.searchQuery.isNotEmpty()) {
-                        IconButton(onClick = { viewModel.onSearchQueryChanged("") }) {
+                        IconButton(onClick = { onSearchQueryChanged("") }) {
                             Icon(Icons.Default.Close, contentDescription = "Clear search")
                         }
                     }
@@ -102,6 +151,35 @@ fun SessionListScreen(
                     .fillMaxWidth()
                     .padding(horizontal = 16.dp, vertical = 8.dp),
             )
+
+            if (state.isOfflineMode && state.sessions.isNotEmpty()) {
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant,
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 4.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.CloudOff,
+                            contentDescription = "Offline",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = "Offline mode · Showing ${state.sessions.size} cached sessions",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
 
             state.errorMessage?.let { error ->
                 Card(
@@ -125,7 +203,7 @@ fun SessionListScreen(
                             style = MaterialTheme.typography.bodySmall,
                             modifier = Modifier.weight(1f),
                         )
-                        TextButton(onClick = viewModel::dismissError) {
+                        TextButton(onClick = onDismissError) {
                             Text("Dismiss")
                         }
                     }
@@ -134,7 +212,7 @@ fun SessionListScreen(
 
             PullToRefreshBox(
                 isRefreshing = state.isRefreshing,
-                onRefresh = viewModel::refresh,
+                onRefresh = onRefresh,
                 modifier = Modifier.fillMaxSize(),
             ) {
                 if (state.sessions.isEmpty() && !state.isRefreshing) {
@@ -144,15 +222,37 @@ fun SessionListScreen(
                             .padding(32.dp),
                         contentAlignment = Alignment.Center,
                     ) {
-                        Text(
-                            text = if (state.searchQuery.isBlank()) {
-                                "No sessions yet. Tap + to start a new Hermes chat."
-                            } else {
-                                "No cached sessions match \"${state.searchQuery}\"."
-                            },
-                            style = MaterialTheme.typography.bodyLarge,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                        if (state.searchQuery.isBlank()) {
+                            Column(
+                                horizontalAlignment = Alignment.CenterHorizontally,
+                                verticalArrangement = Arrangement.spacedBy(10.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.ChatBubbleOutline,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
+                                    modifier = Modifier.size(48.dp),
+                                )
+                                Text(
+                                    text = "No sessions yet",
+                                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                )
+                                Text(
+                                    text = "Tap + to start a new chat with Hermes",
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    textAlign = TextAlign.Center,
+                                )
+                            }
+                        } else {
+                            Text(
+                                text = "No cached sessions match \"${state.searchQuery}\".",
+                                style = MaterialTheme.typography.bodyLarge,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center,
+                            )
+                        }
                     }
                 } else {
                     LazyColumn(
@@ -175,7 +275,7 @@ fun SessionListScreen(
                         if (state.hasMore) {
                             item {
                                 OutlinedButton(
-                                    onClick = viewModel::loadMore,
+                                    onClick = onLoadMore,
                                     enabled = !state.isLoadingMore,
                                     modifier = Modifier.fillMaxWidth(),
                                 ) {
@@ -207,7 +307,7 @@ fun SessionListScreen(
                 TextButton(
                     onClick = {
                         showCreateDialog = false
-                        viewModel.createSession(titleText, onOpenSession)
+                        onCreateSession(titleText)
                     },
                 ) {
                     Text("Create")
@@ -238,7 +338,7 @@ fun SessionListScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        viewModel.renameSession(target.id, updatedTitle)
+                        onRenameSession(target.id, updatedTitle)
                         renameTarget = null
                     },
                 ) {
@@ -261,7 +361,7 @@ fun SessionListScreen(
             confirmButton = {
                 TextButton(
                     onClick = {
-                        viewModel.deleteSession(target.id)
+                        onDeleteSession(target.id)
                         deleteTarget = null
                     },
                 ) {
@@ -286,7 +386,11 @@ private fun SessionCard(
 ) {
     var menuExpanded by remember { mutableStateOf(false) }
 
-    Card(
+    Surface(
+        shape = RoundedCornerShape(12.dp),
+        color = MaterialTheme.colorScheme.surface,
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline.copy(alpha = 0.4f)),
+        tonalElevation = 1.dp,
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick),
@@ -301,29 +405,84 @@ private fun SessionCard(
                 modifier = Modifier.weight(1f),
                 verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                Text(
-                    text = session.title,
-                    style = MaterialTheme.typography.titleMedium,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Text(
-                    text = buildString {
-                        append("${session.messageCount} msgs")
-                        session.model?.takeIf { it.isNotBlank() }?.let { append(" · $it") }
-                        (session.lastActiveAt ?: session.updatedAt ?: session.createdAt)?.let {
-                            append(" · $it")
-                        }
-                    },
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    Text(
+                        text = session.title,
+                        style = MaterialTheme.typography.titleMedium.copy(
+                            fontSize = 15.sp,
+                            fontWeight = FontWeight.SemiBold,
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (session.pinned) {
+                        Icon(
+                            imageVector = Icons.Default.PushPin,
+                            contentDescription = "Pinned",
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+
+                session.preview?.takeIf { it.isNotBlank() }?.let { snippet ->
+                    Text(
+                        text = snippet,
+                        style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.padding(top = 2.dp),
+                ) {
+                    val timestampEpochMs = session.lastActiveAtMs ?: session.startedAtMs ?: parseTimestampMillis(
+                        session.lastActiveAt ?: session.updatedAt ?: session.createdAt,
+                    )
+                    timestampEpochMs?.let { ts ->
+                        Text(
+                            text = formatRelativeTimestamp(ts),
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = MaterialTheme.colorScheme.surfaceVariant,
+                    ) {
+                        val messageCount = session.messageCount
+                        Text(
+                            text = "${messageCount} ${if (messageCount == 1) "msg" else "msgs"}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+
+                    Text(
+                        text = session.model?.takeIf { it.isNotBlank() } ?: "Hermes",
+                        style = MaterialTheme.typography.labelSmall.copy(fontSize = 11.sp),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
 
             Box {
-                IconButton(onClick = { menuExpanded = true }) {
+                IconButton(
+                    onClick = { menuExpanded = true },
+                    modifier = Modifier.defaultMinSize(minWidth = 44.dp, minHeight = 44.dp),
+                ) {
                     Icon(Icons.Default.MoreVert, contentDescription = "Session actions")
                 }
                 DropdownMenu(
@@ -349,3 +508,35 @@ private fun SessionCard(
         }
     }
 }
+
+internal fun formatRelativeTimestamp(
+    epochMs: Long,
+    nowMs: Long = System.currentTimeMillis(),
+): String {
+    val diffMs = (nowMs - epochMs).coerceAtLeast(0L)
+    val minutes = diffMs / 60_000L
+    val hours = diffMs / 3_600_000L
+    val days = diffMs / 86_400_000L
+    return when {
+        minutes < 1L -> "Just now"
+        minutes < 60L -> "${minutes}m ago"
+        hours < 24L -> "${hours}h ago"
+        days == 1L -> "Yesterday"
+        else -> {
+            val date = Instant.ofEpochMilli(epochMs).atZone(ZoneId.systemDefault()).toLocalDate()
+            date.format(SHORT_DATE_FORMATTER)
+        }
+    }
+}
+
+private fun parseTimestampMillis(raw: String?): Long? {
+    val trimmed = raw?.trim().orEmpty()
+    if (trimmed.isEmpty()) return null
+    trimmed.toLongOrNull()?.let { value ->
+        return if (value > 100_000_000_000L) value else value * 1000L
+    }
+    trimmed.toDoubleOrNull()?.let { return (it * 1000.0).toLong() }
+    return runCatching { Instant.parse(trimmed).toEpochMilli() }.getOrNull()
+}
+
+private val SHORT_DATE_FORMATTER = DateTimeFormatter.ofPattern("MMM d", Locale.US)

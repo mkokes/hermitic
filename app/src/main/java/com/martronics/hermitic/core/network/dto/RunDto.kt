@@ -30,9 +30,13 @@ data class PendingControlDto(
     val tool: String? = null,
     val command: String? = null,
     val summary: String? = null,
+    val description: String? = null,
+    val edit: String? = null,
+    @SerialName("timeout_s") val timeoutSeconds: Double? = null,
     val question: String? = null,
     val prompt: String? = null,
     val choices: List<String> = emptyList(),
+    @SerialName("multi_select") val multiSelect: Boolean = false,
 ) {
     val effectiveRequestId: String
         get() = requestId ?: promptId.orEmpty()
@@ -70,7 +74,14 @@ data class RunStatusResponseDto(
     @SerialName("pending_control") val pendingControl: PendingControlDto? = null,
     val usage: RunUsageDto? = null,
     val runtime: RunRuntimeDto? = null,
-    @SerialName("shutdown_requested_at") val shutdownRequestedAt: Long? = null,
+    @SerialName("shutdown_requested_at") val shutdownRequestedAt: Double? = null,
+    @SerialName("created_at") val createdAt: Double? = null,
+    @SerialName("updated_at") val updatedAt: Double? = null,
+    val completed: Boolean? = null,
+    val partial: Boolean? = null,
+    val interrupted: Boolean? = null,
+    @SerialName("turn_exit_reason") val turnExitReason: String? = null,
+    @SerialName("pending_steer") val pendingSteer: String? = null,
     val details: JsonElement? = null,
 )
 
@@ -91,6 +102,48 @@ data class RunClarifyRequestDto(
     @SerialName("request_id") val requestId: String,
     @SerialName("execution_generation") val executionGeneration: Int,
     val answer: String,
+)
+
+/**
+ * Response to `POST /v1/runs/{run_id}/approval`.
+ *
+ * The legacy gateway answers `{"object":"hermes.run.approval_response","run_id":...,"choice":...,"request_id":...,"resolved":1}`
+ * (no `status`), while the authority path answers `{"run_id":...,"status":"resolved","prompt_id":...}`.
+ * Both shapes are supported by the same DTO.
+ */
+@Serializable
+data class RunApprovalResponseDto(
+    @SerialName("object") val objectType: String? = null,
+    @SerialName("run_id") val runId: String? = null,
+    val choice: String? = null,
+    @SerialName("request_id") val requestId: String? = null,
+    val resolved: Int? = null,
+    val status: String? = null,
+    @SerialName("prompt_id") val promptId: String? = null,
+)
+
+/** Response to `POST /v1/runs/{run_id}/clarify`, same legacy/authority dual shape. */
+@Serializable
+data class RunClarifyResponseDto(
+    @SerialName("object") val objectType: String? = null,
+    @SerialName("run_id") val runId: String? = null,
+    val answer: String? = null,
+    val status: String? = null,
+    @SerialName("prompt_id") val promptId: String? = null,
+    val resolved: Int? = null,
+)
+
+/** Response to `POST /v1/runs/{run_id}/steer`: `{"object":"hermes.run.steer","run_id":...,"accepted":true}`. */
+@Serializable
+data class RunSteerResponseDto(
+    @SerialName("object") val objectType: String? = null,
+    @SerialName("run_id") val runId: String? = null,
+    val accepted: Boolean? = null,
+)
+
+@Serializable
+data class SteerRequestDto(
+    @SerialName("input") val input: String,
 )
 
 @Serializable

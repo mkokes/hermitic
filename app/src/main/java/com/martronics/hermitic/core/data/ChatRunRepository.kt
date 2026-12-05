@@ -15,6 +15,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import java.util.UUID
@@ -41,6 +42,10 @@ data class PendingApproval(
     val tool: String?,
     val command: String?,
     val summary: String?,
+    val description: String? = null,
+    val edit: String? = null,
+    val timeoutSeconds: Double? = null,
+    val choices: List<String> = emptyList(),
 )
 
 data class PendingClarify(
@@ -48,6 +53,7 @@ data class PendingClarify(
     val executionGeneration: Int,
     val question: String,
     val choices: List<String>,
+    val multiSelect: Boolean = false,
 )
 
 enum class RunPhase {
@@ -75,6 +81,11 @@ data class ActiveRunState(
     val pendingClarify: PendingClarify? = null,
     val errorMessage: String? = null,
     val isIncompleteBudgetExhausted: Boolean = false,
+    val incompleteReason: String? = null,
+    val reasoningText: String = "",
+    val lastSteeredText: String? = null,
+    val submittingApprovalChoice: String? = null,
+    val isSubmittingClarify: Boolean = false,
 ) {
     val isActive: Boolean
         get() = phase == RunPhase.SUBMITTING ||
@@ -97,6 +108,21 @@ class ChatRunRepository @Inject constructor(
 
     private var streamJob: Job? = null
 
+    val supportsSteer: StateFlow<Boolean> = MutableStateFlow(false).apply {
+        scope.launch {
+            apiClient.capabilities.collect { caps ->
+                value = caps?.supportsSteer ?: false
+            }
+        }
+    }
+
+    fun ensureCapabilitiesLoaded() {
+        if (apiClient.capabilities.value != null) return
+        scope.launch {
+            runCatching { apiClient.getCapabilities() }
+        }
+    }
+
     fun dismissError() {
         _activeRun.update { it.copy(errorMessage = null) }
     }
@@ -118,18 +144,18 @@ class ChatRunRepository @Inject constructor(
         streamJob?.cancel()
         streamJob = scope.launch {
             val optimisticId = "local-user-$idempotencyKey"
-            sessionRepository.appendOrUpdateLocalMessage(
-                MessageEntity(
-                    id = optimisticId,
-                    sessionId = sessionId,
-                    sequenceIndex = Int.MAX_VALUE / 2,
-                    role = "user",
-                    content = trimmed,
-                    createdAt = null,
-                    toolName = null,
-                    toolCallId = null,
-                ),
+            val optimisticMsg = MessageEntity(
+                id = optimisticId,
+                sessionId = sessionId,
+                sequenceIndex = Int.MAX_VALUE / 2,
+                role = "user",
+                content = trimmed,
+                createdAt = null,
+                toolName = null,
+                toolCallId = null,
+                runStatus = "submitting",
             )
+            sessionRepository.appendOrUpdateLocalMessage(optimisticMsg)
 
             _activeRun.value = ActiveRunState(
                 sessionId = sessionId,
@@ -146,6 +172,9 @@ class ChatRunRepository @Inject constructor(
                 }
                 consumeWithReconciliation(runId = response.runId, sessionId = sessionId)
             }.onFailure { err ->
+                runCatching {
+                    sessionRepository.appendOrUpdateLocalMessage(optimisticMsg.copy(runStatus = "failed"))
+                }
                 _activeRun.update {
                     it.copy(
                         phase = RunPhase.FAILED,
@@ -191,7 +220,7 @@ class ChatRunRepository @Inject constructor(
                 sseClient.streamRunEvents(runId).collect { event ->
                     when (event) {
                         is RunStreamEvent.StreamDisconnected -> disconnected = true
-                        else -> applyEvent(sessionId, event)
+                        else -> applyEvent(runId, sessionId, event)
                     }
                 }
             } catch (t: Throwable) {
@@ -235,7 +264,7 @@ class ChatRunRepository @Inject constructor(
         }
     }
 
-    private suspend fun applyEvent(sessionId: String, event: RunStreamEvent) {
+    private suspend fun applyEvent(runId: String, sessionId: String, event: RunStreamEvent) {
         when (event) {
             is RunStreamEvent.AssistantDelta -> {
                 _activeRun.update {
@@ -312,6 +341,10 @@ class ChatRunRepository @Inject constructor(
                             tool = event.tool,
                             command = event.command,
                             summary = event.summary,
+                            description = event.description,
+                            edit = event.edit,
+                            timeoutSeconds = event.timeoutSeconds,
+                            choices = event.choices,
                         ),
                         pendingClarify = null,
                     )
@@ -327,24 +360,54 @@ class ChatRunRepository @Inject constructor(
                             executionGeneration = event.executionGeneration,
                             question = event.question,
                             choices = event.choices,
+                            multiSelect = event.multiSelect,
                         ),
                         pendingApproval = null,
                     )
                 }
             }
 
+            is RunStreamEvent.RunReplayTruncated -> {
+                runCatching { sessionRepository.refreshMessages(sessionId) }
+                runCatching { apiClient.getRun(runId) }.onSuccess { polled ->
+                    reconcileFromPoll(sessionId, polled)
+                }
+            }
+
+            is RunStreamEvent.ApprovalSettled -> dismissPendingApproval(event.requestId)
+            is RunStreamEvent.ClarifySettled -> dismissPendingClarify(event.requestId)
+
+            is RunStreamEvent.ReasoningAvailable -> {
+                _activeRun.update { it.copy(reasoningText = it.reasoningText + (event.text.orEmpty())) }
+            }
+
+            is RunStreamEvent.RunSteered -> {
+                _activeRun.update {
+                    it.copy(lastSteeredText = event.text ?: it.lastSteeredText)
+                }
+            }
+
             is RunStreamEvent.RunCompleted -> {
                 val isBudgetExhausted = event.errorCode == "iteration_budget_exhausted"
+                val current = _activeRun.value
+                // Persist the transcript first so we can tell whether the final assistant message
+                // is already stored. When it is, the live bubble would render it a second time.
+                val transcript = runCatching { sessionRepository.refreshMessages(sessionId) }.getOrNull()
+                val liveText = current.streamedText.ifBlank { event.output.orEmpty() }
+                val (clearedText, clearedInterim, clearedTools) =
+                    dedupePersistedReply(current, liveText, transcript, allowDedupe = !isBudgetExhausted)
                 _activeRun.update {
                     it.copy(
                         phase = if (isBudgetExhausted) RunPhase.INCOMPLETE else RunPhase.COMPLETED,
-                        streamedText = it.streamedText.ifBlank { event.output.orEmpty() },
+                        streamedText = clearedText,
+                        interimText = clearedInterim,
+                        tools = clearedTools,
                         pendingApproval = null,
                         pendingClarify = null,
                         isIncompleteBudgetExhausted = isBudgetExhausted,
+                        incompleteReason = if (isBudgetExhausted) "iteration_budget_exhausted" else null,
                     )
                 }
-                runCatching { sessionRepository.refreshMessages(sessionId) }
             }
 
             is RunStreamEvent.RunIncomplete -> {
@@ -354,30 +417,40 @@ class ChatRunRepository @Inject constructor(
                         streamedText = it.streamedText.ifBlank { event.output.orEmpty() },
                         pendingApproval = null,
                         pendingClarify = null,
-                        isIncompleteBudgetExhausted = true,
+                        isIncompleteBudgetExhausted = event.errorCode == "iteration_budget_exhausted",
+                        incompleteReason = event.reason ?: event.errorCode,
                     )
                 }
                 runCatching { sessionRepository.refreshMessages(sessionId) }
             }
 
             is RunStreamEvent.RunCancelled -> {
+                val current = _activeRun.value
+                val transcript = runCatching { sessionRepository.refreshMessages(sessionId) }.getOrNull()
+                val (clearedText, clearedInterim, clearedTools) =
+                    dedupePersistedReply(current, current.streamedText, transcript)
                 _activeRun.update {
                     it.copy(
                         phase = RunPhase.CANCELLED,
+                        streamedText = clearedText,
+                        interimText = clearedInterim,
+                        tools = clearedTools,
                         pendingApproval = null,
                         pendingClarify = null,
+                        incompleteReason = null,
                     )
                 }
-                runCatching { sessionRepository.refreshMessages(sessionId) }
             }
 
             is RunStreamEvent.RunFailed -> {
                 _activeRun.update {
                     it.copy(
-                        phase = RunPhase.FAILED,
-                        errorMessage = event.error,
+                        phase = if (event.partial) RunPhase.INCOMPLETE else RunPhase.FAILED,
+                        streamedText = it.streamedText.ifBlank { event.reason.orEmpty() },
+                        errorMessage = if (event.partial) null else event.error,
                         pendingApproval = null,
                         pendingClarify = null,
+                        incompleteReason = if (event.partial) event.reason else null,
                     )
                 }
                 runCatching { sessionRepository.refreshMessages(sessionId) }
@@ -390,6 +463,7 @@ class ChatRunRepository @Inject constructor(
                         errorMessage = event.error ?: "Gateway interrupted the run.",
                         pendingApproval = null,
                         pendingClarify = null,
+                        incompleteReason = null,
                     )
                 }
                 runCatching { sessionRepository.refreshMessages(sessionId) }
@@ -397,6 +471,57 @@ class ChatRunRepository @Inject constructor(
 
             is RunStreamEvent.StreamDisconnected -> Unit
         }
+    }
+
+    private fun dismissPendingApproval(requestId: String) {
+        _activeRun.update { state ->
+            val current = state.pendingApproval
+            if (current == null || current.requestId != requestId) {
+                state
+            } else {
+                state.copy(
+                    phase = RunPhase.STREAMING,
+                    pendingApproval = null,
+                    submittingApprovalChoice = null,
+                    errorMessage = null,
+                )
+            }
+        }
+    }
+
+    private fun dismissPendingClarify(requestId: String) {
+        _activeRun.update { state ->
+            val current = state.pendingClarify
+            if (current == null || current.requestId != requestId) {
+                state
+            } else {
+                state.copy(
+                    phase = RunPhase.STREAMING,
+                    pendingClarify = null,
+                    isSubmittingClarify = false,
+                    errorMessage = null,
+                )
+            }
+        }
+    }
+
+    /**
+     * When the transcript already stores an assistant message identical to the streamed text, drop
+     * the live copy so the reply (and its tool timeline) isn't rendered twice after the run ends.
+     * Budget-exhausted runs deliberately keep their partial output: it is the only copy visible.
+     */
+    private fun dedupePersistedReply(
+        previous: ActiveRunState,
+        liveText: String,
+        transcript: List<MessageEntity>?,
+        allowDedupe: Boolean = true,
+    ): Triple<String, String, List<ToolTimelineItem>> {
+        if (!allowDedupe || liveText.isBlank() || transcript == null) {
+            return Triple(liveText, previous.interimText, previous.tools)
+        }
+        val mirrored = transcript.any { msg -> msg.role == "assistant" && msg.content == liveText }
+        if (!mirrored) return Triple(liveText, previous.interimText, previous.tools)
+        return Triple("", "", emptyList())
     }
 
     private suspend fun reconcileFromPoll(sessionId: String, status: RunStatusResponseDto): Boolean {
@@ -419,6 +544,7 @@ class ChatRunRepository @Inject constructor(
                         pendingApproval = null,
                         pendingClarify = null,
                         isIncompleteBudgetExhausted = isBudgetExhausted,
+                        incompleteReason = if (isBudgetExhausted) status.errorCode else null,
                     )
                 }
                 runCatching { sessionRepository.refreshMessages(sessionId) }
@@ -432,7 +558,8 @@ class ChatRunRepository @Inject constructor(
                         streamedText = it.streamedText.ifBlank { status.output.orEmpty() },
                         pendingApproval = null,
                         pendingClarify = null,
-                        isIncompleteBudgetExhausted = true,
+                        isIncompleteBudgetExhausted = status.errorCode == "iteration_budget_exhausted",
+                        incompleteReason = status.turnExitReason ?: status.errorCode,
                     )
                 }
                 runCatching { sessionRepository.refreshMessages(sessionId) }
@@ -445,6 +572,7 @@ class ChatRunRepository @Inject constructor(
                         phase = RunPhase.CANCELLED,
                         pendingApproval = null,
                         pendingClarify = null,
+                        incompleteReason = null,
                     )
                 }
                 runCatching { sessionRepository.refreshMessages(sessionId) }
@@ -452,16 +580,37 @@ class ChatRunRepository @Inject constructor(
             }
 
             "failed", "interrupted" -> {
-                _activeRun.update {
-                    it.copy(
-                        phase = RunPhase.FAILED,
-                        errorMessage = status.error ?: "Run ${status.status}",
-                        pendingApproval = null,
-                        pendingClarify = null,
-                    )
+                val looksPartial = status.partial == true ||
+                    (!status.turnExitReason.isNullOrBlank() && !status.output.isNullOrBlank())
+                if (looksPartial) {
+                    _activeRun.update {
+                        it.copy(
+                            phase = RunPhase.INCOMPLETE,
+                            streamedText = it.streamedText.ifBlank { status.output.orEmpty() },
+                            errorMessage = null,
+                            pendingApproval = null,
+                            pendingClarify = null,
+                            incompleteReason = status.turnExitReason ?: status.error ?: "partial_failure",
+                        )
+                    }
+                } else {
+                    _activeRun.update {
+                        it.copy(
+                            phase = RunPhase.FAILED,
+                            errorMessage = status.error ?: "Run ${status.status}",
+                            pendingApproval = null,
+                            pendingClarify = null,
+                            incompleteReason = null,
+                        )
+                    }
                 }
                 runCatching { sessionRepository.refreshMessages(sessionId) }
                 true
+            }
+
+            "unknown" -> {
+                _activeRun.update { it.copy(phase = RunPhase.RECONNECTING) }
+                false
             }
 
             else -> {
@@ -482,8 +631,11 @@ class ChatRunRepository @Inject constructor(
                         executionGeneration = control.executionGeneration,
                         question = control.question ?: control.prompt ?: "Clarification needed",
                         choices = control.choices,
+                        multiSelect = control.multiSelect,
                     ),
                     pendingApproval = null,
+                    submittingApprovalChoice = null,
+                    isSubmittingClarify = false,
                 )
             }
         } else {
@@ -495,9 +647,15 @@ class ChatRunRepository @Inject constructor(
                         executionGeneration = control.executionGeneration,
                         tool = control.tool,
                         command = control.command,
-                        summary = control.summary,
+                        summary = control.summary ?: control.description,
+                        description = control.description,
+                        edit = control.edit,
+                        timeoutSeconds = control.timeoutSeconds,
+                        choices = control.choices,
                     ),
                     pendingClarify = null,
+                    submittingApprovalChoice = null,
+                    isSubmittingClarify = false,
                 )
             }
         }
@@ -520,26 +678,40 @@ class ChatRunRepository @Inject constructor(
         val state = _activeRun.value
         val runId = state.runId ?: return
         val pending = state.pendingApproval ?: return
+        if (state.submittingApprovalChoice != null) return
+        val wireChoice = choice.trim().lowercase()
+        _activeRun.update { it.copy(submittingApprovalChoice = choice) }
         scope.launch {
             runCatching {
                 apiClient.submitApproval(
                     runId = runId,
                     requestId = pending.requestId,
                     executionGeneration = pending.executionGeneration,
-                    choice = choice,
+                    choice = wireChoice,
                 )
             }.onSuccess {
-                _activeRun.update {
-                    it.copy(
-                        phase = RunPhase.STREAMING,
-                        pendingApproval = null,
-                    )
+                _activeRun.update { current ->
+                    if (current.phase == RunPhase.WAITING_APPROVAL) {
+                        current.copy(
+                            phase = RunPhase.STREAMING,
+                            pendingApproval = null,
+                            submittingApprovalChoice = null,
+                        )
+                    } else {
+                        // Terminal (COMPLETED / INCOMPLETE / CANCELLED / FAILED) or STOPPING:
+                        // a late HTTP success must never resurrect a finished run into STREAMING.
+                        current.copy(
+                            pendingApproval = null,
+                            submittingApprovalChoice = null,
+                        )
+                    }
                 }
             }.onFailure { err ->
                 if (err is HermesApiError.Conflict) {
                     _activeRun.update {
                         it.copy(
                             pendingApproval = null,
+                            submittingApprovalChoice = null,
                             errorMessage = "Approval already resolved or expired (${err.code}).",
                         )
                     }
@@ -550,20 +722,25 @@ class ChatRunRepository @Inject constructor(
                     }
                 } else {
                     _activeRun.update {
-                        it.copy(errorMessage = err.message ?: "Approval submission failed.")
+                        it.copy(
+                            submittingApprovalChoice = null,
+                            errorMessage = err.message ?: "Approval submission failed.",
+                        )
                     }
                 }
             }
         }
     }
 
-    fun submitClarify(answer: String) {
+    fun submitClarify(answer: String, allowEmpty: Boolean = false) {
         val state = _activeRun.value
         val runId = state.runId ?: return
         val pending = state.pendingClarify ?: return
+        if (state.isSubmittingClarify) return
         val trimmed = answer.trim()
-        if (trimmed.isEmpty()) return
+        if (!allowEmpty && trimmed.isEmpty()) return
 
+        _activeRun.update { it.copy(isSubmittingClarify = true) }
         scope.launch {
             runCatching {
                 apiClient.submitClarify(
@@ -573,17 +750,27 @@ class ChatRunRepository @Inject constructor(
                     answer = trimmed,
                 )
             }.onSuccess {
-                _activeRun.update {
-                    it.copy(
-                        phase = RunPhase.STREAMING,
-                        pendingClarify = null,
-                    )
+                _activeRun.update { current ->
+                    if (current.phase == RunPhase.WAITING_CLARIFY) {
+                        current.copy(
+                            phase = RunPhase.STREAMING,
+                            pendingClarify = null,
+                            isSubmittingClarify = false,
+                        )
+                    } else {
+                        // Never overwrite a terminal phase with STREAMING from a late HTTP success.
+                        current.copy(
+                            pendingClarify = null,
+                            isSubmittingClarify = false,
+                        )
+                    }
                 }
             }.onFailure { err ->
                 if (err is HermesApiError.Conflict) {
                     _activeRun.update {
                         it.copy(
                             pendingClarify = null,
+                            isSubmittingClarify = false,
                             errorMessage = "Clarification already resolved or expired (${err.code}).",
                         )
                     }
@@ -594,10 +781,47 @@ class ChatRunRepository @Inject constructor(
                     }
                 } else {
                     _activeRun.update {
-                        it.copy(errorMessage = err.message ?: "Clarification submission failed.")
+                        it.copy(
+                            isSubmittingClarify = false,
+                            errorMessage = err.message ?: "Clarification submission failed.",
+                        )
                     }
                 }
             }
+        }
+    }
+
+    fun retryLocalMessage(sessionId: String, message: MessageEntity) {
+        if (_activeRun.value.isActive) return
+        val content = message.content.trim()
+        if (content.isEmpty()) return
+        scope.launch {
+            runCatching { sessionRepository.deleteLocalMessage(message.id) }
+            sendPrompt(sessionId = sessionId, prompt = content)
+        }
+    }
+
+    fun clearLocalMessage(messageId: String) {
+        scope.launch {
+            runCatching { sessionRepository.deleteLocalMessage(messageId) }
+        }
+    }
+
+    fun steerRun(text: String) {
+        val state = _activeRun.value
+        val runId = state.runId ?: return
+        val trimmed = text.trim()
+        if (trimmed.isEmpty()) return
+        scope.launch {
+            runCatching { apiClient.steerRun(runId, trimmed) }
+                .onSuccess {
+                    _activeRun.update { it.copy(lastSteeredText = trimmed) }
+                }
+                .onFailure { err ->
+                    _activeRun.update {
+                        it.copy(errorMessage = err.message ?: "Failed to steer run.")
+                    }
+                }
         }
     }
 

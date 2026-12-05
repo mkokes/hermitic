@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material3.Button
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
@@ -31,6 +32,7 @@ import androidx.fragment.app.FragmentActivity
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.martronics.hermitic.core.security.AppLockManager
 import com.martronics.hermitic.core.security.CredentialVault
+import com.martronics.hermitic.core.security.VaultState
 import com.martronics.hermitic.ui.navigation.HermiticNavHost
 import com.martronics.hermitic.ui.theme.HermiticTheme
 import dagger.hilt.android.AndroidEntryPoint
@@ -49,11 +51,12 @@ class MainActivity : FragmentActivity() {
         super.onCreate(savedInstanceState)
         enableEdgeToEdge()
         setContent {
-            val config by credentialVault.config.collectAsStateWithLifecycle()
+            val vaultState by credentialVault.state.collectAsStateWithLifecycle()
             val isLocked by appLockManager.isLocked.collectAsStateWithLifecycle()
 
-            LaunchedEffect(config.flagSecureEnabled) {
-                if (config.flagSecureEnabled) {
+            LaunchedEffect((vaultState as? VaultState.Ready)?.config?.flagSecureEnabled) {
+                val readyVault = vaultState as? VaultState.Ready
+                if (readyVault != null && readyVault.config.flagSecureEnabled) {
                     window.setFlags(
                         WindowManager.LayoutParams.FLAG_SECURE,
                         WindowManager.LayoutParams.FLAG_SECURE,
@@ -64,26 +67,29 @@ class MainActivity : FragmentActivity() {
             }
 
             HermiticTheme {
-                Box(modifier = Modifier.fillMaxSize()) {
-                    HermiticNavHost(isConfigured = config.isConfigured)
-                    if (isLocked) {
-                        var errorMessage by remember { mutableStateOf<String?>(null) }
-                        val triggerPrompt = {
-                            errorMessage = null
-                            appLockManager.promptUnlock(
-                                activity = this@MainActivity,
-                                onError = { msg -> errorMessage = msg },
+                when (val state = vaultState) {
+                    VaultState.Loading -> VaultLoadingScreen()
+                    is VaultState.Ready -> Box(modifier = Modifier.fillMaxSize()) {
+                        HermiticNavHost(isConfigured = state.config.isConfigured)
+                        if (isLocked) {
+                            var errorMessage by remember { mutableStateOf<String?>(null) }
+                            val triggerPrompt = {
+                                errorMessage = null
+                                appLockManager.promptUnlock(
+                                    activity = this@MainActivity,
+                                    onError = { msg -> errorMessage = msg },
+                                )
+                            }
+
+                            LaunchedEffect(Unit) {
+                                triggerPrompt()
+                            }
+
+                            AppLockOverlay(
+                                errorMessage = errorMessage,
+                                onUnlockClick = triggerPrompt,
                             )
                         }
-
-                        LaunchedEffect(Unit) {
-                            triggerPrompt()
-                        }
-
-                        AppLockOverlay(
-                            errorMessage = errorMessage,
-                            onUnlockClick = triggerPrompt,
-                        )
                     }
                 }
             }
@@ -138,5 +144,15 @@ private fun AppLockOverlay(
                 Text("Unlock")
             }
         }
+    }
+}
+
+@Composable
+private fun VaultLoadingScreen() {
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.Center,
+    ) {
+        CircularProgressIndicator()
     }
 }

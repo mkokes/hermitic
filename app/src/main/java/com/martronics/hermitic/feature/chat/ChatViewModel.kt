@@ -21,9 +21,13 @@ import javax.inject.Inject
 
 data class ChatUiState(
     val sessionId: String = "",
+    val sessionTitle: String = "Hermes Session",
+    val sessionModel: String? = null,
+    val sessionMessageCount: Int = 0,
     val messages: List<MessageEntity> = emptyList(),
     val activeRun: ActiveRunState = ActiveRunState(),
     val draftText: String = "",
+    val supportsSteer: Boolean = false,
     val isRefreshingTranscript: Boolean = false,
     val transcriptError: String? = null,
 )
@@ -47,11 +51,24 @@ class ChatViewModel @Inject constructor(
     )
 
     val uiState: StateFlow<ChatUiState> = combine(
+        sessionRepository.observeSession(sessionId),
         sessionRepository.observeMessages(sessionId),
         chatRunRepository.activeRun,
+        chatRunRepository.supportsSteer,
         draftText,
         transcriptMeta,
-    ) { messages, activeRun, draft, meta ->
+    ) { values ->
+        val session = values[0] as? com.martronics.hermitic.core.data.entity.SessionEntity
+        @Suppress("UNCHECKED_CAST")
+        val rawMessages = values[1] as List<MessageEntity>
+        val activeRun = values[2] as ActiveRunState
+        val supportsSteer = values[3] as Boolean
+        val draft = values[4] as String
+        val meta = values[5] as TranscriptMeta
+
+        val visibleMessages = rawMessages.filterNot {
+            it.displayKind?.equals("hidden", ignoreCase = true) == true
+        }
         val scopedRun = if (activeRun.sessionId == sessionId) {
             activeRun
         } else {
@@ -59,9 +76,13 @@ class ChatViewModel @Inject constructor(
         }
         ChatUiState(
             sessionId = sessionId,
-            messages = messages,
+            sessionTitle = session?.title?.takeIf { it.isNotBlank() } ?: "Hermes Session",
+            sessionModel = session?.model?.takeIf { it.isNotBlank() },
+            sessionMessageCount = maxOf(session?.messageCount ?: 0, visibleMessages.size),
+            messages = visibleMessages,
             activeRun = scopedRun,
             draftText = draft,
+            supportsSteer = supportsSteer,
             isRefreshingTranscript = meta.isRefreshing,
             transcriptError = meta.error,
         )
@@ -73,6 +94,7 @@ class ChatViewModel @Inject constructor(
 
     init {
         chatRunRepository.resetForSession(sessionId)
+        chatRunRepository.ensureCapabilitiesLoaded()
         refreshTranscript()
     }
 
@@ -106,8 +128,32 @@ class ChatViewModel @Inject constructor(
         chatRunRepository.sendPrompt(sessionId = sessionId, prompt = text)
     }
 
+    fun continueRun() {
+        if (uiState.value.activeRun.isActive) return
+        chatRunRepository.sendPrompt(sessionId = sessionId, prompt = "Continue")
+    }
+
+    fun steerRun() {
+        val text = draftText.value.trim()
+        if (text.isEmpty() || !uiState.value.activeRun.isActive) return
+        draftText.value = ""
+        chatRunRepository.steerRun(text)
+    }
+
+    fun retryFailedMessage(message: MessageEntity) {
+        chatRunRepository.retryLocalMessage(sessionId = sessionId, message = message)
+    }
+
+    fun clearFailedMessage(messageId: String) {
+        chatRunRepository.clearLocalMessage(messageId)
+    }
+
     fun stopRun() {
         chatRunRepository.stopActiveRun()
+    }
+
+    fun submitApprovalChoice(choice: String) {
+        chatRunRepository.submitApproval(choice)
     }
 
     fun approveOnce() {
@@ -124,6 +170,10 @@ class ChatViewModel @Inject constructor(
 
     fun submitClarify(answer: String) {
         chatRunRepository.submitClarify(answer)
+    }
+
+    fun skipClarify() {
+        chatRunRepository.submitClarify("", allowEmpty = true)
     }
 
     fun dismissErrors() {

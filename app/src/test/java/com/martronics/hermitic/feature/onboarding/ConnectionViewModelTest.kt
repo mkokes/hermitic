@@ -68,7 +68,7 @@ class ConnectionViewModelTest {
     @Test
     fun rejectsCleartextUrlDuringTestConnection() {
         val vm = ConnectionViewModel(vault, apiClient)
-        vm.onBaseUrlChanged("http://127.0.0.1:8642")
+        vm.onBaseUrlChanged("http://hermes.example.com:8642")
         vm.onApiServerKeyChanged("secret")
         vm.testConnection()
 

@@ -48,7 +48,6 @@ import androidx.compose.ui.unit.dp
 import androidx.hilt.navigation.compose.hiltViewModel
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 
-@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ConnectionScreen(
     canNavigateBack: Boolean,
@@ -57,11 +56,42 @@ fun ConnectionScreen(
     viewModel: ConnectionViewModel = hiltViewModel(),
 ) {
     val state by viewModel.uiState.collectAsStateWithLifecycle()
+
+    ConnectionScreenContent(
+        state = state,
+        canNavigateBack = canNavigateBack,
+        onBack = onBack,
+        onBaseUrlChanged = viewModel::onBaseUrlChanged,
+        onApiServerKeyChanged = viewModel::onApiServerKeyChanged,
+        onCfAccessClientIdChanged = viewModel::onCfAccessClientIdChanged,
+        onCfAccessClientSecretChanged = viewModel::onCfAccessClientSecretChanged,
+        onMtlsAliasSelected = viewModel::onMtlsAliasSelected,
+        onTestConnection = viewModel::testConnection,
+        onSaveConnection = { viewModel.saveConnection(onConnected) },
+    )
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun ConnectionScreenContent(
+    state: ConnectionUiState,
+    canNavigateBack: Boolean,
+    onBack: () -> Unit,
+    onBaseUrlChanged: (String) -> Unit,
+    onApiServerKeyChanged: (String) -> Unit,
+    onCfAccessClientIdChanged: (String) -> Unit,
+    onCfAccessClientSecretChanged: (String) -> Unit,
+    onMtlsAliasSelected: (String) -> Unit,
+    onTestConnection: () -> Unit,
+    onSaveConnection: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
     val context = LocalContext.current
     var showApiKey by remember { mutableStateOf(false) }
     var showCfSecret by remember { mutableStateOf(false) }
 
     Scaffold(
+        modifier = modifier,
         topBar = {
             TopAppBar(
                 title = { Text("Hermes Connection") },
@@ -100,7 +130,7 @@ fun ConnectionScreen(
 
             OutlinedTextField(
                 value = state.baseUrl,
-                onValueChange = viewModel::onBaseUrlChanged,
+                onValueChange = onBaseUrlChanged,
                 label = { Text("Hermes Endpoint URL (https://)") },
                 placeholder = { Text("https://hermes.yourdomain.com") },
                 singleLine = true,
@@ -112,7 +142,7 @@ fun ConnectionScreen(
 
             OutlinedTextField(
                 value = state.apiServerKey,
-                onValueChange = viewModel::onApiServerKeyChanged,
+                onValueChange = onApiServerKeyChanged,
                 label = { Text("Hermes API_SERVER_KEY") },
                 singleLine = true,
                 visualTransformation = if (showApiKey) VisualTransformation.None else PasswordVisualTransformation(),
@@ -135,7 +165,7 @@ fun ConnectionScreen(
 
             OutlinedTextField(
                 value = state.cfAccessClientId,
-                onValueChange = viewModel::onCfAccessClientIdChanged,
+                onValueChange = onCfAccessClientIdChanged,
                 label = { Text("CF-Access-Client-Id") },
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth(),
@@ -143,7 +173,7 @@ fun ConnectionScreen(
 
             OutlinedTextField(
                 value = state.cfAccessClientSecret,
-                onValueChange = viewModel::onCfAccessClientSecretChanged,
+                onValueChange = onCfAccessClientSecretChanged,
                 label = { Text("CF-Access-Client-Secret") },
                 singleLine = true,
                 visualTransformation = if (showCfSecret) VisualTransformation.None else PasswordVisualTransformation(),
@@ -170,7 +200,7 @@ fun ConnectionScreen(
                             activity,
                             { alias ->
                                 activity.runOnUiThread {
-                                    viewModel.onMtlsAliasSelected(alias.orEmpty())
+                                    onMtlsAliasSelected(alias.orEmpty())
                                 }
                             },
                             null,
@@ -186,7 +216,7 @@ fun ConnectionScreen(
                     )
                 }
                 if (state.mtlsAlias.isNotBlank()) {
-                    OutlinedButton(onClick = { viewModel.onMtlsAliasSelected("") }) {
+                    OutlinedButton(onClick = { onMtlsAliasSelected("") }) {
                         Text("Clear")
                     }
                 }
@@ -252,7 +282,7 @@ fun ConnectionScreen(
                 horizontalArrangement = Arrangement.spacedBy(12.dp),
             ) {
                 OutlinedButton(
-                    onClick = viewModel::testConnection,
+                    onClick = onTestConnection,
                     enabled = !state.isTesting,
                     modifier = Modifier.weight(1f),
                 ) {
@@ -267,7 +297,7 @@ fun ConnectionScreen(
                 }
 
                 Button(
-                    onClick = { viewModel.saveConnection(onConnected) },
+                    onClick = onSaveConnection,
                     enabled = !state.isTesting,
                     modifier = Modifier.weight(1f),
                 ) {
